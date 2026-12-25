@@ -1,17 +1,105 @@
 @import "tailwindcss";
 
+@theme {
+  --color-cream-50: #fffcf6;
+  --color-cream-100: #fbf6ec;
+  --color-cream-200: #f5ecd8;
+  --color-cream-300: #ecdcc0;
+
+  --color-forest-50: #eef7f1;
+  --color-forest-100: #d8ece1;
+  --color-forest-200: #b3d9c6;
+  --color-forest-400: #3f9475;
+  --color-forest-500: #23755a;
+  --color-forest-600: #1a5c47;
+  --color-forest-700: #124435;
+  --color-forest-800: #0e362a;
+  --color-forest-900: #0a2a21;
+
+  --color-saffron-100: #fff4d9;
+  --color-saffron-200: #ffe4ac;
+  --color-saffron-300: #ffd177;
+  --color-saffron-400: #f8b84a;
+  --color-saffron-500: #eda022;
+  --color-saffron-600: #cf7f0f;
+
+  --color-clay-100: #fdeee4;
+  --color-clay-500: #c85b2c;
+  --color-clay-600: #a5451f;
+}
+
 @theme inline {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-display: var(--font-fraunces);
 }
 
 :root {
-  --background: #fbf8f3;
-  --foreground: #1c1917;
+  --background: #fbf6ec;
+  --foreground: #0a2a21;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5.5rem;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+::selection {
+  background: #f8b84a;
+  color: #0a2a21;
+}
+
+.bg-dot-grid {
+  background-image: radial-gradient(rgba(18, 68, 53, 0.14) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.bg-dot-grid-light {
+  background-image: radial-gradient(rgba(255, 252, 246, 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+@keyframes float-soft {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.animate-float-soft {
+  animation: float-soft 7s ease-in-out infinite;
+}
+
+@keyframes float-soft-delayed {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.animate-float-soft-delayed {
+  animation: float-soft-delayed 8s ease-in-out 1.2s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-float-soft,
+  .animate-float-soft-delayed {
+    animation: none;
+  }
 }

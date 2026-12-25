@@ -93,7 +93,7 @@ SarvDukaan is built around Sarvam's Indic speech and language stack. The core or
 | Messaging | Twilio WhatsApp Sandbox |
 | Database | PostgreSQL (Supabase) |
 | File storage | Supabase Storage |
-| Hosting | Render or Railway |
+| Hosting | Vercel (`https://sarvdukaan.saibende.in`) |
 
 ## Architecture
 
@@ -181,8 +181,10 @@ SHOPKEEPER_PHONE=
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 SUPABASE_SECRET_KEY=
+NEXT_PUBLIC_SITE_URL=https://sarvdukaan.saibende.in
 ```
 
+- `NEXT_PUBLIC_SITE_URL` sets the canonical origin used for metadata, Open Graph, `robots.txt` and `sitemap.xml`. It defaults to `https://sarvdukaan.saibende.in`, so it only needs overriding for preview deployments or another domain.
 - `NEXT_PUBLIC_*` values are browser-safe. Everything else (`SARVAM_API_KEY`, Twilio credentials, `SUPABASE_SECRET_KEY`) is server-side only and must never reach the client or be committed.
 - `.env*` files belong in `.gitignore`. If a secret key is ever exposed, rotate it in the provider dashboard.
 
@@ -195,13 +197,25 @@ sarvdukaan/
 │  │  ├─ api/
 │  │  │  ├─ health/route.ts            # GET  /api/health
 │  │  │  └─ webhooks/twilio/route.ts   # POST /api/webhooks/twilio
-│  │  ├─ globals.css
-│  │  ├─ layout.tsx
-│  │  └─ page.tsx                      # Landing page
+│  │  ├─ apple-icon.png                # 180×180 touch icon
+│  │  ├─ globals.css                   # Tailwind theme tokens and utilities
+│  │  ├─ icon.svg                      # Favicon (shop awning + chat bubble)
+│  │  ├─ layout.tsx                    # Fonts + shared metadata
+│  │  ├─ manifest.ts                   # Web app manifest
+│  │  ├─ opengraph-image.png           # 1200×630 social share card
+│  │  ├─ opengraph-image.alt.txt       # Alt text for the share card
+│  │  ├─ page.tsx                      # Landing page
+│  │  ├─ robots.ts                     # /robots.txt
+│  │  └─ sitemap.ts                    # /sitemap.xml
 │  ├─ components/
-│  │  └─ landing/                      # Hero, How it works, Sarvam stack
+│  │  ├─ brand/logo.tsx                # Logo mark + wordmark
+│  │  ├─ illustrations/                # Hand-coded SVG art (shop, voice, photo, khata)
+│  │  ├─ icons.tsx                     # Shared stroke icon set
+│  │  └─ landing/                      # Header, hero, how it works, order story,
+│  │                                   # features, Sarvam stack, CTA, footer
 │  └─ lib/
 │     ├─ env.ts                        # Server-side environment accessors
+│     ├─ site.ts                       # Site URL, title, description, links
 │     ├─ orders/                       # Order types, state machine, khata, schemas
 │     ├─ sarvam/                       # Sarvam AI client + model wrappers
 │     │  ├─ stt.ts                     # Saaras v4 — speech to text
@@ -256,6 +270,16 @@ Endpoints:
 - `POST /api/webhooks/twilio` — Twilio WhatsApp webhook (verified with `X-Twilio-Signature`)
 
 Checks: `pnpm lint`, `pnpm typecheck`, `pnpm build`.
+
+## Deployment
+
+The app deploys to Vercel with the custom domain `https://sarvdukaan.saibende.in`.
+
+1. Import the repository in Vercel and set the environment variables listed in `.env.example` (at minimum the ones the webhook and database need).
+2. Attach `sarvdukaan.saibende.in` to the Vercel project and configure the DNS records Vercel provides.
+3. Point the Twilio WhatsApp Sandbox inbound URL to `https://sarvdukaan.saibende.in/api/webhooks/twilio`.
+
+`NEXT_PUBLIC_SITE_URL` (used for canonical links, Open Graph, `robots.txt` and `sitemap.xml`) defaults to `https://sarvdukaan.saibende.in`. Set it only on preview deployments or alternative domains.
 
 ## Privacy and safety
 
