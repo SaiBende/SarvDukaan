@@ -186,9 +186,76 @@ SUPABASE_SECRET_KEY=
 - `NEXT_PUBLIC_*` values are browser-safe. Everything else (`SARVAM_API_KEY`, Twilio credentials, `SUPABASE_SECRET_KEY`) is server-side only and must never reach the client or be committed.
 - `.env*` files belong in `.gitignore`. If a secret key is ever exposed, rotate it in the provider dashboard.
 
+## Project structure
+
+```text
+sarvdukaan/
+├─ src/
+│  ├─ app/                             # Next.js App Router: pages + API routes
+│  │  ├─ api/
+│  │  │  ├─ health/route.ts            # GET  /api/health
+│  │  │  └─ webhooks/twilio/route.ts   # POST /api/webhooks/twilio
+│  │  ├─ globals.css
+│  │  ├─ layout.tsx
+│  │  └─ page.tsx                      # Landing page
+│  ├─ components/
+│  │  └─ landing/                      # Hero, How it works, Sarvam stack
+│  └─ lib/
+│     ├─ env.ts                        # Server-side environment accessors
+│     ├─ orders/                       # Order types, state machine, khata, schemas
+│     ├─ sarvam/                       # Sarvam AI client + model wrappers
+│     │  ├─ stt.ts                     # Saaras v4 — speech to text
+│     │  ├─ llm.ts                     # Sarvam 105B — extraction + conversation
+│     │  ├─ translate.ts               # Mayura — translate, transliterate, detect
+│     │  ├─ tts.ts                     # Bulbul v4 Flash — text to speech
+│     │  └─ vision.ts                  # Sarvam Vision — document and list parsing
+│     ├─ supabase/                     # Admin (server) and public (browser) clients
+│     └─ twilio/                       # Messaging, media download, signature check
+├─ supabase/
+│  └─ migrations/
+│     └─ 0001_init_schema.sql          # Tables, indexes, RLS enabled
+├─ evals/                              # Evaluation dataset + metric definitions
+└─ .env.example                        # Environment variable template (no secrets)
+```
+
 ## Getting started
 
-Setup steps will be added once the first version is committed.
+Prerequisites: Node.js 22+, pnpm 10+.
+
+1. Install dependencies:
+
+   ```bash
+   pnpm install
+   ```
+
+2. Create the local environment file from the template and fill in your credentials:
+
+   ```bash
+   cp .env.example .env.local
+   ```
+
+   Never commit `.env` or `.env.local`.
+
+3. Apply the database migration in `supabase/migrations/0001_init_schema.sql` to your Supabase project (SQL editor or Supabase CLI).
+
+4. Start the development server:
+
+   ```bash
+   pnpm dev
+   ```
+
+5. For local WhatsApp testing, expose the app through a public tunnel (for example ngrok) and set the Twilio WhatsApp Sandbox "When a message comes in" URL to:
+
+   ```text
+   https://<public-host>/api/webhooks/twilio
+   ```
+
+Endpoints:
+
+- `GET /api/health` — service health check
+- `POST /api/webhooks/twilio` — Twilio WhatsApp webhook (verified with `X-Twilio-Signature`)
+
+Checks: `pnpm lint`, `pnpm typecheck`, `pnpm build`.
 
 ## Privacy and safety
 
