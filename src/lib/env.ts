@@ -23,6 +23,7 @@ export const serverEnv = {
   twilioAuthToken: () => required("TWILIO_AUTH_TOKEN"),
   twilioWhatsappNumber: () => required("TWILIO_WHATSAPP_NUMBER"),
   shopkeeperPhone: () => required("SHOPKEEPER_PHONE"),
+  shopName: () => optional("SHOP_NAME") ?? "SarvDukaan Kirana",
   supabaseUrl: () => required("NEXT_PUBLIC_SUPABASE_URL"),
   supabaseSecretKey: () => required("SUPABASE_SECRET_KEY"),
   supabasePublishableKey: () => optional("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"),

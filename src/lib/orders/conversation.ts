@@ -1,0 +1,560 @@
+import type { OrderItemDraft } from "@/lib/orders/schemas";
+
+export type ReplyLanguage = "hinglish" | "hindi" | "marathi" | "english";
+export type StoredLanguage = "hi-IN" | "mr-IN" | "en-IN";
+export type CustomerIntent = "confirm" | "cancel" | "continue";
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/u;
+const MARATHI_DEVANAGARI_RE =
+  /(आहे|आहेत|करा|करू|पाहिजे|नाही|होय|बरोबर|मला|तुम्ही|आणि|द्या|घ्या|किती|आणखी|पण|माझ|तुझ|हवे|हवी|नको|सांगा|चालेल)/u;
+const HINGLISH_MARKER_RE =
+  /\b(hai|hain|haan|han|nahi|nahin|chahiye|chahie|bhej|bhejo|bhejdo|karo|kardo|karein|kijiye|dijiye|batao|bata|dedo|mujhe|mera|meri|aur|ek|ka|ki|ke|ko|se|mein|wala|wali|sahi|theek|thik|bhai|bhaiya|didi|jaldi|abhi|thoda|kuch|sab|ho|gaya|gayi|karna|karni|dena|lena|kitna|kitne|kaise|kya|kaun|dedh|paav|pav|doodh|atta|chawal|dal|tel|sabzi|masala|namak|cheeni|paneer|dahi|makhan|biscuit|sabun|tiktak)\b/i;
+const ENGLISH_MARKER_RE =
+  /\b(please|pls|send|need|want|add|remove|confirm|yes|no|thanks|thank|the|and|with|for|my|me|i|we|some|this|that|what|when|how|would|could|can|should|you)\b/i;
+
+/**
+ * Infers the reply language from the latest customer message. Null when ambiguous.
+ * Short confirm/cancel replies ("haan", "confirm", "cancel karo") are language-neutral
+ * so they do not flip a customer's stored language preference.
+ */
+export function detectReplyLanguage(text: string): ReplyLanguage | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  // "thanks", "ok", "confirm", "cancel karo" etc. are acknowledgements in any
+  // language; keep the stored preference instead of inferring one from them.
+  const tokens = normalizeIntentText(trimmed).split(" ");
+  const isAcknowledgement = tokens.every((token) => CONFIRM_TOKENS.has(token));
+  if (isAcknowledgement || classifyCustomerIntent(trimmed) !== "continue") {
+    return null;
+  }
+
+  if (DEVANAGARI_RE.test(trimmed)) {
+    return MARATHI_DEVANAGARI_RE.test(trimmed) ? "marathi" : "hindi";
+  }
+  if (HINGLISH_MARKER_RE.test(trimmed)) return "hinglish";
+  if (ENGLISH_MARKER_RE.test(trimmed)) return "english";
+  return null;
+}
+
+export function replyLanguageFromStored(storedLanguage: string): ReplyLanguage {
+  const value = storedLanguage.toLowerCase();
+  if (value.startsWith("mr")) return "marathi";
+  if (value.startsWith("en")) return "english";
+  return "hinglish";
+}
+
+export function toStoredLanguage(language: ReplyLanguage): StoredLanguage {
+  switch (language) {
+    case "marathi":
+      return "mr-IN";
+    case "english":
+      return "en-IN";
+    case "hindi":
+    case "hinglish":
+      return "hi-IN";
+  }
+}
+
+const CANCEL_TOKENS = new Set([
+  "cancel",
+  "canceled",
+  "cancelled",
+  "कैंसिल",
+  "कॅन्सल",
+  "रद्द",
+]);
+
+const CANCEL_FILLER = new Set([
+  ...CANCEL_TOKENS,
+  "karo",
+  "kar",
+  "kardo",
+  "karna",
+  "do",
+  "de",
+  "dein",
+  "dijiye",
+  "please",
+  "pls",
+  "it",
+  "order",
+  "my",
+  "the",
+  "this",
+  "that",
+  "now",
+  "yaar",
+  "bhai",
+  "bhaiya",
+  "ji",
+  "hai",
+  "is",
+  "ise",
+  "ko",
+  "ye",
+  "yeh",
+  "wala",
+  "wali",
+  "mujhe",
+  "mera",
+  "meri",
+  "i",
+  "want",
+  "to",
+  "need",
+  "kuch",
+  "abhi",
+  "bas",
+  "ऑर्डर",
+  "आर्डर",
+  "कुछ",
+  "मुझे",
+  "हमें",
+  "मला",
+  "आम्हाला",
+  "काही",
+  "करो",
+  "कर",
+  "करा",
+  "दो",
+  "करना",
+  "है",
+  "इसे",
+  "ये",
+  "को",
+]);
+
+const CANCEL_PHRASES = [
+  "nahi chahiye",
+  "nahin chahiye",
+  "mat bhejo",
+  "mat bhejna",
+  "rehne do",
+  "not needed",
+  "don't send",
+  "dont send",
+  "नहीं चाहिए",
+  "मत भेजो",
+  "रहने दो",
+  "नको",
+  "पाठवू नका",
+  "नको पाठवू",
+];
+
+const CONFIRM_TOKENS = new Set([
+  "haan",
+  "han",
+  "ha",
+  "h",
+  "ji",
+  "yes",
+  "y",
+  "yeah",
+  "yep",
+  "yup",
+  "ok",
+  "okay",
+  "okey",
+  "sure",
+  "correct",
+  "right",
+  "done",
+  "confirm",
+  "confirmed",
+  "sahi",
+  "theek",
+  "thik",
+  "bilkul",
+  "good",
+  "hai",
+  "ho",
+  "gaya",
+  "gayi",
+  "all",
+  "sab",
+  "looks",
+  "please",
+  "pls",
+  "kar",
+  "karo",
+  "kardo",
+  "do",
+  "dein",
+  "bhai",
+  "bhaiya",
+  "order",
+  "it",
+  "this",
+  "is",
+  "now",
+  "thank",
+  "thanks",
+  "you",
+  "हाँ",
+  "हां",
+  "हो",
+  "होय",
+  "सही",
+  "ठीक",
+  "बरोबर",
+  "बिल्कुल",
+  "कन्फर्म",
+  "गया",
+  "गई",
+  "है",
+  "हैं",
+  "कर",
+  "करो",
+  "करा",
+  "दो",
+  "दीजिए",
+  "जी",
+  "आहे",
+]);
+
+const CONFIRM_CORES = new Set([
+  "haan",
+  "han",
+  "ha",
+  "h",
+  "ji",
+  "yes",
+  "y",
+  "yeah",
+  "yep",
+  "yup",
+  "ok",
+  "okay",
+  "okey",
+  "sure",
+  "correct",
+  "right",
+  "done",
+  "confirm",
+  "confirmed",
+  "sahi",
+  "theek",
+  "thik",
+  "bilkul",
+  "good",
+  "हाँ",
+  "हां",
+  "हो",
+  "होय",
+  "सही",
+  "ठीक",
+  "बरोबर",
+  "बिल्कुल",
+  "कन्फर्म",
+  "आहे",
+]);
+
+function normalizeIntentText(text: string): string {
+  return text
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[.,!?;:'"“”‘’()\-–—।]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const CANCEL_PHRASE_TOKENS = CANCEL_PHRASES.flatMap((phrase) =>
+  normalizeIntentText(phrase).split(" "),
+);
+
+const CANCEL_ALLOWED_TOKENS = new Set([...CANCEL_FILLER, ...CANCEL_PHRASE_TOKENS]);
+
+function containsTokenPhrase(tokens: string[], phrase: string): boolean {
+  const phraseTokens = normalizeIntentText(phrase).split(" ");
+  if (phraseTokens.length === 0 || phraseTokens[0] === "") return false;
+
+  for (let start = 0; start <= tokens.length - phraseTokens.length; start += 1) {
+    if (phraseTokens.every((token, offset) => tokens[start + offset] === token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies a short customer reply while a draft order is open.
+ * A message counts as confirm/cancel only when every token belongs to that
+ * intent's vocabulary; messages like "haan 1 kg atta" or "atta nahi chahiye"
+ * stay in the "continue" path so they are treated as order changes instead.
+ */
+export function classifyCustomerIntent(text: string): CustomerIntent {
+  const normalized = normalizeIntentText(text);
+  if (!normalized) return "continue";
+
+  const tokens = normalized.split(" ");
+
+  if (
+    tokens.some((token) => CANCEL_TOKENS.has(token)) &&
+    tokens.every((token) => CANCEL_FILLER.has(token))
+  ) {
+    return "cancel";
+  }
+
+  if (
+    CANCEL_PHRASES.some((phrase) => containsTokenPhrase(tokens, phrase)) &&
+    tokens.every((token) => CANCEL_ALLOWED_TOKENS.has(token))
+  ) {
+    return "cancel";
+  }
+
+  if (
+    tokens.length <= 8 &&
+    tokens.some((token) => CONFIRM_CORES.has(token)) &&
+    tokens.every((token) => CONFIRM_TOKENS.has(token))
+  ) {
+    return "confirm";
+  }
+
+  return "continue";
+}
+
+export function formatQuantity(value: number): string {
+  if (Number.isInteger(value)) return String(value);
+  return value.toFixed(2).replace(/\.?0+$/, "");
+}
+
+export function formatOrderItemLine(
+  item: Pick<OrderItemDraft, "name" | "quantity" | "unit">,
+): string {
+  const name = item.name.trim();
+  const unit = item.unit?.trim() || null;
+  const quantity = item.quantity === null ? null : formatQuantity(item.quantity);
+
+  if (quantity && unit) return `${name} — ${quantity} ${unit}`;
+  if (quantity) return `${name} — ${quantity}`;
+  if (unit) return `${name} — ${unit}`;
+  return name;
+}
+
+const COPY = {
+  itemsIntro: {
+    hinglish: "Namaste! Aapka order samajh aa gaya:",
+    hindi: "नमस्ते! आपका ऑर्डर समझ आ गया:",
+    marathi: "नमस्कार! तुमची ऑर्डर समजली:",
+    english: "Here is your order:",
+  },
+  clarifyIntro: {
+    hinglish: "Ek baat confirm karni hai:",
+    hindi: "एक बात कन्फर्म करनी है:",
+    marathi: "एक गोष्ट कन्फर्म करायची आहे:",
+    english: "One quick thing to confirm:",
+  },
+  clarifyFooter: {
+    hinglish: "Bata dijiye, phir order aage badhate hain.",
+    hindi: "बता दीजिए, फिर ऑर्डर आगे बढ़ाते हैं.",
+    marathi: "सांगा, मग ऑर्डर पुढे नेतो.",
+    english: "Let me know and we'll continue.",
+  },
+  confirmPrompt: {
+    hinglish: "Sab sahi hai? Confirm karein.",
+    hindi: "सब सही है? कन्फर्म करें.",
+    marathi: "सर्व बरोबर आहे? कन्फर्म करा.",
+    english: "Does this look right? Reply to confirm.",
+  },
+  noItems: {
+    hinglish:
+      'Bataiye, kya order karna hai? Jaise: "2 kilo atta aur ek Parle-G".',
+    hindi:
+      'बताइए, क्या ऑर्डर करना है? जैसे: "2 किलो आटा और एक पारले-जी"।',
+    marathi:
+      'सांगा, काय ऑर्डर करायची आहे? उदा.: "2 किलो आटा आणि एक पारले-जी".',
+    english:
+      'Tell me what you\'d like to order, for example: "2 kg atta and one Parle-G".',
+  },
+  mediaUnsupported: {
+    hinglish:
+      "Abhi text orders hi chal rahe hain. Apni list type karke bhej dijiye.",
+    hindi:
+      "अभी टेक्स्ट ऑर्डर ही चल रहे हैं। अपनी लिस्ट टाइप करके भेज दीजिए।",
+    marathi:
+      "सध्या टेक्स्ट ऑर्डरच सुरू आहेत. तुमची यादी टाइप करून पाठवा.",
+    english:
+      "Text orders are supported right now — please type your list and send it.",
+  },
+  cancelled: {
+    hinglish:
+      "Theek hai, order cancel kar diya. Kuch aur chahiye ho to bata dijiye.",
+    hindi:
+      "ठीक है, ऑर्डर कैंसिल कर दिया। कुछ और चाहिए हो तो बता दीजिए।",
+    marathi:
+      "ठीक आहे, ऑर्डर कॅन्सल केली. अजून काही हवे असल्यास सांगा.",
+    english: "Okay, I've cancelled the order. Tell me if you'd like something else.",
+  },
+  confirmed: {
+    hinglish: "Order confirm ho gaya! Shopkeeper se total ka update aayega.",
+    hindi: "ऑर्डर कन्फर्म हो गया! दुकानदार से टोटल का अपडेट आएगा।",
+    marathi: "ऑर्डर कन्फर्म झाली! दुकानदाराकडून एकूण रकमेचा अपडेट येईल.",
+    english: "Order confirmed! You'll get the total from the shopkeeper next.",
+  },
+  orderInProgress: {
+    hinglish:
+      "Aapka order shopkeeper ke paas hai. Total aur availability ka update aate hi hum batayenge.",
+    hindi:
+      "आपका ऑर्डर दुकानदार के पास है। कुल राशि और उपलब्धता का अपडेट आते ही हम आपको बताएँगे।",
+    marathi:
+      "तुमची ऑर्डर दुकानदाराकडे आहे. एकूण रक्कम आणि उपलब्धतेचा अपडेट आल्यावर आम्ही तुम्हाला सांगू.",
+    english:
+      "Your order is with the shopkeeper. I'll update you as soon as the total and availability are confirmed.",
+  },
+  error: {
+    hinglish:
+      "Kuch technical dikkat aa gayi. Thodi der baad dobara bhej dijiye.",
+    hindi: "कुछ तकनीकी दिक्कत आ गई। थोड़ी देर बाद दोबारा भेज दीजिए।",
+    marathi: "काहीतरी तांत्रिक अडचण आली. थोड्या वेळाने पुन्हा पाठवा.",
+    english: "Something went wrong on our side. Please try again in a moment.",
+  },
+  missingQty: {
+    hinglish: "{name} — kitna chahiye?",
+    hindi: "{name} — कितना चाहिए?",
+    marathi: "{name} — किती हवे?",
+    english: "{name} — how much?",
+  },
+  missingUnit: {
+    hinglish: "{qty} {name} — kis unit mein? (jaise kg, packet, litre, piece)",
+    hindi: "{qty} {name} — किस यूनिट में? (जैसे kg, packet, litre, piece)",
+    marathi: "{qty} {name} — कोणत्या युनिटमध्ये? (उदा. kg, packet, litre, piece)",
+    english: "{qty} {name} — which unit? (e.g. kg, packet, litre, piece)",
+  },
+} as const satisfies Record<string, Record<ReplyLanguage, string>>;
+
+function bullets(lines: string[]): string {
+  return lines.map((line) => `• ${line}`).join("\n");
+}
+
+function joinBlocks(blocks: string[]): string {
+  return blocks.filter((block) => block.length > 0).join("\n\n");
+}
+
+function formatTemplate(template: string, values: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
+    key in values ? values[key] : match,
+  );
+}
+
+function cleanQuestions(questions: string[]): string[] {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  for (const question of questions) {
+    const trimmed = question.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+  }
+  return cleaned;
+}
+
+/**
+ * Questions for items that still lack a quantity or unit. Only used when the
+ * model did not already return clarifying questions for the draft.
+ */
+export function deriveMissingDetailQuestions(
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[],
+  language: ReplyLanguage,
+): string[] {
+  const questions: string[] = [];
+
+  for (const item of items) {
+    if (item.quantity === null) {
+      questions.push(
+        formatTemplate(COPY.missingQty[language], { name: item.name.trim() }),
+      );
+    } else if (!item.unit || !item.unit.trim()) {
+      questions.push(
+        formatTemplate(COPY.missingUnit[language], {
+          qty: formatQuantity(item.quantity),
+          name: item.name.trim(),
+        }),
+      );
+    }
+  }
+
+  return cleanQuestions(questions);
+}
+
+export interface ItemsReplyInput {
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+  questions?: string[];
+  language: ReplyLanguage;
+}
+
+export function buildItemsReply({
+  items,
+  questions = [],
+  language,
+}: ItemsReplyInput): string {
+  const cleanedQuestions = cleanQuestions(questions);
+
+  if (items.length === 0) {
+    if (cleanedQuestions.length > 0) {
+      return joinBlocks([
+        COPY.clarifyIntro[language],
+        bullets(cleanedQuestions),
+        COPY.clarifyFooter[language],
+      ]);
+    }
+    return COPY.noItems[language];
+  }
+
+  if (cleanedQuestions.length > 0) {
+    return joinBlocks([
+      COPY.clarifyIntro[language],
+      bullets(cleanedQuestions),
+      COPY.clarifyFooter[language],
+    ]);
+  }
+
+  return joinBlocks([
+    COPY.itemsIntro[language],
+    bullets(items.map(formatOrderItemLine)),
+    COPY.confirmPrompt[language],
+  ]);
+}
+
+export function buildMediaUnsupportedReply(language: ReplyLanguage): string {
+  return COPY.mediaUnsupported[language];
+}
+
+export function buildCancelledReply(language: ReplyLanguage): string {
+  return COPY.cancelled[language];
+}
+
+export function buildConfirmedReply(language: ReplyLanguage): string {
+  return COPY.confirmed[language];
+}
+
+export function buildOrderInProgressReply(language: ReplyLanguage): string {
+  return COPY.orderInProgress[language];
+}
+
+export function buildErrorMessage(language: ReplyLanguage): string {
+  return COPY.error[language];
+}
+
+export interface ShopkeeperOrderInput {
+  customerName: string | null;
+  customerPhone: string;
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+}
+
+export function buildShopkeeperNewOrderMessage({
+  customerName,
+  customerPhone,
+  items,
+}: ShopkeeperOrderInput): string {
+  const customer = customerName
+    ? `${customerName} (${customerPhone})`
+    : customerPhone;
+
+  return joinBlocks([
+    "Naya order confirm hua (SarvDukaan):",
+    bullets(items.map(formatOrderItemLine)),
+    `Customer: ${customer}`,
+  ]);
+}

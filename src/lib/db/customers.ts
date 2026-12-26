@@ -1,0 +1,93 @@
+import "server-only";
+
+import { dbError, isUniqueViolation, type DbClient } from "./client";
+import type { CustomerRow } from "./types";
+
+export interface EnsureCustomerInput {
+  shopId: string;
+  /** Normalised customer WhatsApp phone (E.164). */
+  phone: string;
+  /** WhatsApp profile name, when Twilio sent one. */
+  name: string | null;
+  /**
+   * Language detected from the current message ("hi-IN", "mr-IN", "en-IN").
+   * Stored as a preference; null leaves the existing preference unchanged.
+   */
+  language: string | null;
+}
+
+function cleanName(name: string | null): string | null {
+  if (!name) return null;
+  const trimmed = name.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Finds the customer for (shop, phone), creating it on first contact.
+ * Backfills the profile name and updates the stored language preference when
+ * we learn something new, without touching unchanged rows.
+ */
+export async function ensureCustomer(
+  db: DbClient,
+  input: EnsureCustomerInput,
+): Promise<CustomerRow> {
+  const name = cleanName(input.name);
+
+  const { data: existing, error: selectError } = await db
+    .from("customers")
+    .select("*")
+    .eq("shop_id", input.shopId)
+    .eq("phone", input.phone)
+    .maybeSingle<CustomerRow>();
+
+  if (selectError) throw dbError("Failed to look up customer", selectError);
+
+  if (existing) {
+    const updates: Partial<Pick<CustomerRow, "name" | "language">> = {};
+    if (!existing.name && name) updates.name = name;
+    if (input.language && existing.language !== input.language) {
+      updates.language = input.language;
+    }
+    if (Object.keys(updates).length === 0) return existing;
+
+    const { data: updated, error: updateError } = await db
+      .from("customers")
+      .update(updates)
+      .eq("id", existing.id)
+      .select("*")
+      .single<CustomerRow>();
+
+    if (updateError || !updated) {
+      throw dbError("Failed to update customer", updateError);
+    }
+    return updated;
+  }
+
+  const { data: created, error: insertError } = await db
+    .from("customers")
+    .insert({
+      shop_id: input.shopId,
+      phone: input.phone,
+      name,
+      ...(input.language ? { language: input.language } : {}),
+    })
+    .select("*")
+    .single<CustomerRow>();
+
+  if (!insertError && created) return created;
+
+  if (isUniqueViolation(insertError)) {
+    const { data: raced, error: raceError } = await db
+      .from("customers")
+      .select("*")
+      .eq("shop_id", input.shopId)
+      .eq("phone", input.phone)
+      .single<CustomerRow>();
+    if (raceError || !raced) {
+      throw dbError("Failed to load customer after concurrent insert", raceError);
+    }
+    return raced;
+  }
+
+  throw dbError("Failed to create customer", insertError);
+}

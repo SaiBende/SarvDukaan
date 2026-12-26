@@ -1,4 +1,4 @@
-import type { OrderStatus } from "./types";
+import { ORDER_STATUSES, type OrderStatus } from "./types";
 
 const ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   draft: ["confirmed", "cancelled", "expired"],
@@ -21,6 +21,11 @@ export function nextStatuses(from: OrderStatus): readonly OrderStatus[] {
 export function isTerminalStatus(status: OrderStatus): boolean {
   return ORDER_TRANSITIONS[status].length === 0;
 }
+
+/** Orders still in progress (everything except delivered, cancelled and expired). */
+export const ACTIVE_ORDER_STATUSES: readonly OrderStatus[] = ORDER_STATUSES.filter(
+  (status) => !isTerminalStatus(status),
+);
 
 export function assertTransition(from: OrderStatus, to: OrderStatus): void {
   if (!canTransition(from, to)) {

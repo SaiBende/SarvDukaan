@@ -1,0 +1,49 @@
+import type { OrderStatus, PaymentMode } from "@/lib/orders/types";
+
+/** Row shapes for the tables created in supabase/migrations/0001_init_schema.sql. */
+
+export interface ShopRow {
+  id: string;
+  name: string;
+  phone: string;
+  language: string;
+  delivery_charge: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerRow {
+  id: string;
+  shop_id: string;
+  phone: string;
+  name: string | null;
+  language: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrderRow {
+  id: string;
+  shop_id: string;
+  customer_id: string;
+  status: OrderStatus;
+  delivery_charge: number;
+  total: number | null;
+  payment_mode: PaymentMode | null;
+  pending_questions: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrderItemRow {
+  id: string;
+  order_id: string;
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+  unit_price: number | null;
+  available: boolean | null;
+  note: string | null;
+  position: number;
+  created_at: string;
+}

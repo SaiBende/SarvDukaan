@@ -4,7 +4,7 @@
 
 A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon) (Dec 25–30, 2026). Track: Open Initiative.
 
-> **Status:** in development. The features below are the plan until they are ticked in the roadmap.
+> **Status:** in development. Milestone 1 (WhatsApp text ordering) is implemented in the codebase; the live demo and voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
 
 ## Problem statement
 
@@ -139,19 +139,20 @@ sequenceDiagram
 
 - The webhook verifies Twilio's signature, records the event and replies to Twilio quickly. Slow steps (speech-to-text, LLM, vision, translate, TTS) run asynchronously and the reply is sent through the Twilio API. This avoids webhook timeouts and duplicate retries.
 - Every incoming message is deduplicated on Twilio's `MessageSid`, so a retried webhook never creates a second order or a second khata entry.
-- Item extraction uses a strict JSON schema and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess.
+- Clarifying questions for a draft are stored on the order (`orders.pending_questions`). A draft is only forwarded to the shopkeeper after the customer confirms a complete item list; short confirm/cancel replies are treated as language-neutral so they do not flip the customer's stored language.
+- Item extraction uses a strict JSON schema and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried).
 - Mayura translates only outbound message text; the canonical order stays in structured JSON, so translation can never change item names or numbers.
 - Bulbul replies are converted to OGG/Opus before sending so WhatsApp shows a native voice-note bubble; voice notes longer than 30 seconds use the batch STT endpoint.
 - Sarvam API errors are retried with exponential backoff on 429/5xx only; 4xx errors (invalid request, auth, exhausted credits) are surfaced immediately instead of being retried.
 
-## Data model (draft)
+## Data model
 
 | Table | Main fields |
 |---|---|
 | shops | id, name, phone, language, delivery_charge |
 | customers | id, shop_id, phone, name, language, created_at |
-| orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, created_at, updated_at |
-| order_items | id, order_id, name, quantity, unit, unit_price, available, note |
+| orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, pending_questions, created_at, updated_at |
+| order_items | id, order_id, name, quantity, unit, unit_price, available, note, position |
 | khata_entries | id, customer_id, order_id, amount, type, note, created_at |
 | webhook_events | id, message_sid (unique), from_phone, payload, processed_at |
 
@@ -163,6 +164,8 @@ Order status: `draft → confirmed → priced → accepted → delivered` (or `c
 - `accepted`: customer confirmed the total.
 - `delivered`: order handed over; cash / UPI / udhaar recorded.
 - `cancelled` / `expired`: dropped by the customer, the shopkeeper or a timeout.
+
+`orders.pending_questions` stores the clarifying questions the bot is still waiting on for a draft, and `order_items.position` keeps the customer's item order.
 
 Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately.
 
@@ -178,12 +181,14 @@ TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
 TWILIO_WHATSAPP_NUMBER=
 SHOPKEEPER_PHONE=
+SHOP_NAME=
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 SUPABASE_SECRET_KEY=
 NEXT_PUBLIC_SITE_URL=https://sarvdukaan.saibende.in
 ```
 
+- `SHOP_NAME` is optional (default `SarvDukaan Kirana`) and names the shop record created on first contact.
 - `NEXT_PUBLIC_SITE_URL` sets the canonical origin used for metadata, Open Graph, `robots.txt` and `sitemap.xml`. It defaults to `https://sarvdukaan.saibende.in`, so it only needs overriding for preview deployments or another domain.
 - `NEXT_PUBLIC_*` values are browser-safe. Everything else (`SARVAM_API_KEY`, Twilio credentials, `SUPABASE_SECRET_KEY`) is server-side only and must never reach the client or be committed.
 - `.env*` files belong in `.gitignore`. If a secret key is ever exposed, rotate it in the provider dashboard.
@@ -215,8 +220,10 @@ sarvdukaan/
 │  │                                   # features, Sarvam stack, CTA, footer
 │  └─ lib/
 │     ├─ env.ts                        # Server-side environment accessors
+│     ├─ phone.ts                      # WhatsApp phone normalisation
 │     ├─ site.ts                       # Site URL, title, description, links
-│     ├─ orders/                       # Order types, state machine, khata, schemas
+│     ├─ db/                           # Supabase repositories (shops, customers, orders, webhook events)
+│     ├─ orders/                       # Order types, state machine, khata, schemas, replies, order service
 │     ├─ sarvam/                       # Sarvam AI client + model wrappers
 │     │  ├─ stt.ts                     # Saaras v4 — speech to text
 │     │  ├─ llm.ts                     # Sarvam 105B — extraction + conversation
@@ -328,15 +335,16 @@ Metrics we record:
 
 ## Roadmap
 
-- [ ] WhatsApp text message in, reply out
-- [ ] Text order to item list (Sarvam 105B)
-- [ ] Clarifying questions for unclear items and quantities
+- [x] WhatsApp text message in, reply out
+- [x] Text order to item list (Sarvam 105B)
+- [x] Clarifying questions for unclear items and quantities
+- [x] Customer item confirmation and shopkeeper new-order notification
+- [x] Duplicate webhook protection (idempotent `MessageSid`)
 - [ ] Unavailable item → substitute or remove, with re-confirmation
 - [ ] Voice note orders (Saaras v4, codemix mode)
-- [ ] Customer and shopkeeper confirmation
+- [ ] Shopkeeper pricing and customer confirmation of the full total
 - [ ] Mayura translation and transliteration for shopkeeper ↔ customer
 - [ ] Udhaar record with running balance
-- [ ] Duplicate webhook protection (idempotent `MessageSid`)
 - [ ] Photo list orders (Sarvam Vision)
 - [ ] Voice replies (Bulbul v4 Flash, OGG/Opus)
 - [ ] Shopkeeper voice-note replies

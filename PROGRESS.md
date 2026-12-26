@@ -1,0 +1,257 @@
+# SarvDukaan — Progress & Working Context
+
+_Last updated: 26 December 2026_
+
+Quick snapshot of what exists, what is live, and what comes next. For the full product spec, architecture and roadmap, see [README.md](./README.md).
+
+## At a glance
+
+| Item | Status |
+|---|---|
+| Live site | **Live** at [https://sarvdukaan.saibende.in](https://sarvdukaan.saibende.in) (Vercel) |
+| Repository | [SaiBende/SarvDukaan](https://github.com/SaiBende/SarvDukaan) · `main` · public |
+| Hackathon | Sarvam Year-End Hackathon (Dec 25–30, 2026) · Track: Open Initiative |
+| Tagline | **Bolo, aur order ho gaya.** |
+| Landing page, brand & SEO | ✅ Complete |
+| Custom domain & deployment | ✅ Live |
+| Backend scaffold (webhook, SDK wrappers, schema) | ✅ Complete |
+| Milestone 1 — WhatsApp text orders | ✅ Implemented locally; ⏳ not committed, deployed or live-tested |
+| Voice/photo orders, pricing & khata chat flow | ⏳ Next up |
+| Evaluations runner | ⏳ Dataset starters + README exist; runner not built |
+| Demo video | ⏳ Pending |
+
+## What is completed
+
+### 1. Project scaffold
+
+- Next.js 16.5.3 (App Router, Turbopack), React 19.3.1, TypeScript, Tailwind CSS v4.3.3, ESLint.
+- `cacheComponents: true` and `partialPrefetching: true` in `next.config.ts`.
+- Package manager: pnpm (`pnpm-lock.yaml` committed).
+- Scripts: `pnpm dev`, `pnpm build`, `pnpm start`, `pnpm lint`, `pnpm typecheck`.
+- `.env.example` with placeholder values and `.gitignore` covering `.env*` and build output. Local `.env` is ignored and never committed.
+
+### 2. Landing page and brand
+
+All components are server components (no client-side JS added), responsive at 390px and 1440px, with keyboard focus styles and reduced-motion support.
+
+- **Brand mark & logo** (`src/components/brand/logo.tsx`): scalloped shop awning over a chat bubble; light/dark tones used in header/footer.
+- **Favicon** (`src/app/icon.svg`), **Apple touch icon** (`src/app/apple-icon.png`, 180×180), **web manifest** (`src/app/manifest.ts`).
+- **Hand-coded SVG illustrations** (`src/components/illustrations/`):
+  - `kirana-shop.tsx` — hero neighbourhood kirana shop scene
+  - `voice-note.tsx` — voice note on a phone
+  - `list-photo.tsx` — scanning a handwritten shopping list
+  - `khata.tsx` — open ledger with voice reminder and coins
+- **Landing sections** (`src/components/landing/`):
+  - `site-header.tsx` — sticky header, section nav, GitHub CTA
+  - `hero.tsx` — headline, CTAs, highlights, framed shop illustration with floating badges
+  - `how-it-works.tsx` — four-step order flow
+  - `order-story.tsx` — illustrative Hinglish WhatsApp conversation (voice note → items → priced total of ₹245 → confirmation → receipt), clearly labelled with sample prices
+  - `features.tsx` — three illustrated cards (voice-first, photo lists, khata) + three compact cards (no surprise charges, substitutes, zero install)
+  - `sarvam-stack.tsx` — dark section covering Saaras v4, Sarvam 105B, Mayura, Bulbul v4 Flash, Sarvam Vision, Samvaad (optional fallback), plus the order pipeline strip
+  - `cta.tsx` — warm CTA band
+  - `site-footer.tsx` — navigation, project links, author, domain
+- **Design tokens** (`src/app/globals.css`): cream/forest/saffron/clay palette, Fraunces display font + Geist body, dot-grid backgrounds, gentle float animations behind `prefers-reduced-motion`.
+
+### 3. Site metadata, SEO and sharing
+
+- `src/lib/site.ts` centralises `SITE_URL`, site name, title, description and links.
+- `SITE_URL` defaults to `https://sarvdukaan.saibende.in` and can be overridden with `NEXT_PUBLIC_SITE_URL`.
+- `src/app/layout.tsx`: title template, description, keywords, authors, canonical, Open Graph, Twitter card, robots.
+- File-convention metadata:
+  - `src/app/robots.ts` → `/robots.txt` (allows `/`, disallows `/api/`, points to sitemap and host)
+  - `src/app/sitemap.ts` → `/sitemap.xml`
+  - `src/app/manifest.ts` → `/manifest.webmanifest`
+  - `src/app/opengraph-image.png` (1200×630 share card) + `opengraph-image.alt.txt` — Next also uses it as the Twitter image
+  - `src/app/icon.svg`, `src/app/apple-icon.png`
+- Old default `src/app/favicon.ico` removed.
+
+### 4. Deployment and custom domain
+
+- Deployed on **Vercel** with **Root Directory `./`**, auto-detected Next.js framework, default build/output settings.
+- Custom domain **https://sarvdukaan.saibende.in** is live and serving the app.
+- Verified live on 26 Dec 2026:
+
+  | URL | Result |
+  |---|---|
+  | `/` | `200 text/html` |
+  | `/api/health` | `200 application/json` |
+  | `/robots.txt` | `200` |
+  | `/sitemap.xml` | `200` |
+  | `/opengraph-image.png` | `200 image/png` (~262 KB) |
+  | Canonical / OG / Twitter tags | Point to `https://sarvdukaan.saibende.in` |
+
+- Twilio Sandbox inbound webhook URL for live testing: `https://sarvdukaan.saibende.in/api/webhooks/twilio`.
+
+### 5. Backend foundation
+
+- **Health route** — `GET /api/health` (`src/app/api/health/route.ts`): uses `await connection()` and returns service status + timestamp.
+- **Twilio webhook** — `POST /api/webhooks/twilio` (`src/app/api/webhooks/twilio/route.ts`):
+  - Reconstructs the public URL from `x-forwarded-proto` / `x-forwarded-host` (works behind ngrok or Vercel).
+  - Verifies `X-Twilio-Signature`; returns `401` for invalid signatures, `500` if webhook env is missing.
+  - Parses the inbound WhatsApp payload (`parseTwilioWhatsAppPayload`); returns `400` if invalid.
+  - Persists the event in `webhook_events`; duplicate `MessageSid` deliveries return `200` empty TwiML without reprocessing; persistence failure returns `500` so Twilio retries.
+  - Replies `200` with empty TwiML, then runs the order pipeline asynchronously with Next.js `after()` (see Milestone 1 below).
+- **Sarvam AI wrappers** (`src/lib/sarvam/`):
+  - `client.ts` — `SarvamAIClient` factory and model constants
+  - `stt.ts` — Saaras v4 transcription (`mode: "codemix"`, auto language detection)
+  - `llm.ts` — Sarvam 105B (`sarvam-105b-conversations`) strict JSON extraction (`extractOrderItems`) + tool-capable chat completion
+  - `translate.ts` — Mayura translate, transliterate, language identification
+  - `tts.ts` — Bulbul v4 Flash synthesis (OGG/Opus, 24 kHz)
+  - `vision.ts` — Sarvam Vision / Document AI parse
+- **Twilio helpers** (`src/lib/twilio/`): WhatsApp sender, media download with Basic auth, inbound payload parser, signature verification.
+- **Supabase helpers** (`src/lib/supabase/`): server admin client + browser client.
+- **Order domain helpers** (`src/lib/orders/`):
+  - Order statuses and transitions: `draft → confirmed → priced → accepted → delivered` (plus `cancelled` / `expired`); `ACTIVE_ORDER_STATUSES` covers all non-terminal states.
+  - Payment modes: `cash`, `upi`, `udhaar`
+  - Khata balance helper (sum of `udhaar` entries minus `payment` entries)
+  - Zod draft schemas + model-output normalisation (`schemas.ts`): trims text, lowercases units, rounds quantities to 2 decimals, dedupes questions, `OrderDraftFormatError`
+  - Multilingual reply templates (Hinglish, Hindi, Marathi, English), language detection and intent classification (`conversation.ts`)
+  - Order orchestration service (`service.ts`)
+- **Database schema** (`supabase/migrations/0001_init_schema.sql`): `shops`, `customers`, `orders` (with `pending_questions jsonb` array check), `order_items` (with `position`), `khata_entries`, `webhook_events` (unique `message_sid`); index `order_items (order_id, position)`; RLS enabled with no public policies.
+- **Starter evaluation set** (`evals/`): `README.md` with metric definitions and `orders.sample.jsonl` with sample cases.
+
+### 6. Milestone 1 — text orders on WhatsApp (implemented locally, not yet live-tested)
+
+- **Webhook pipeline** (`src/app/api/webhooks/twilio/route.ts`): signature verification → parse → `recordWebhookEvent` → empty TwiML `200` → `after()` runs `processInboundWhatsAppMessage` then marks `processed_at`. Duplicate `MessageSid` is a no-op; async failures are logged and leave `processed_at` null. `maxDuration = 60`.
+- **Repositories** (`src/lib/db/`): `client.ts` (typed `DbClient`, `23505` helper), `types.ts` (row shapes), `webhook-events.ts`, `shops.ts` (race-safe ensure by shopkeeper phone), `customers.ts` (ensure by shop + phone; backfills name and language preference), `orders.ts` (`findActiveOrder`, `createDraftOrder` with cleanup on item-insert failure, `replaceDraftOrderItems` insert-new → update-order → delete-old with compensating cleanups, `confirmDraftOrder`, `cancelDraftOrder`).
+- **Customer order flow** (`src/lib/orders/service.ts`):
+  - Normalises WhatsApp phones (`src/lib/phone.ts`); shopkeeper messages are logged and ignored in M1.
+  - Ensures shop (`SHOPKEEPER_PHONE`; optional `SHOP_NAME`, default `SarvDukaan Kirana`) and customer.
+  - New text order → `extractOrderItems` (Sarvam 105B, strict JSON schema) → creates `draft` + `pending_questions` → replies with item list + confirm prompt, or clarifying questions. If the model does not return a question for a missing quantity/unit, `deriveMissingDetailQuestions` fills in fallback questions.
+  - Draft reply: `confirm` only when items are non-empty, all quantities/units are present, and no pending questions remain; otherwise re-asks pending/derived questions without an LLM call. `cancel` moves the draft to `cancelled`. Anything else is re-extracted with the previous items + open questions as context, replaces the draft items, and replies with questions or the merged list.
+  - Confirmed order → customer gets confirmation, shopkeeper gets full new-order message. If shopkeeper notification fails it is logged (e.g. sandbox not joined) and does not produce a misleading customer error; if customer reply fails, shopkeeper is still notified, then the error is surfaced.
+  - Non-draft active order → in-progress reply (no new order, no LLM call). Media → text-only reply. Empty text/new customer or no items → prompt without creating an order. Errors → friendly error reply in detected/stored language and rethrown.
+  - Language: detects `hinglish | hindi | marathi | english`, stores `hi-IN | mr-IN | en-IN` preference; short acknowledgements (`haan`, `ok`, `confirm`, `thanks`, `cancel karo`) are language-neutral and do not flip the preference. Replies use detected language or stored preference (default Hinglish). Shopkeeper notification is plain Hinglish in M1 (Mayura later).
+- **Sarvam 105B extraction update** (`src/lib/sarvam/llm.ts`): new `ExtractOrderOptions` (`previousItems`, `previousQuestions`) adds draft-update prompt rules; one retry on invalid/malformed output or validation only (`MAX_EXTRACTION_ATTEMPTS = 2`); API/network errors propagate immediately (no extra credit spend). Uses normalised parsing from `schemas.ts`.
+- **Environment**: optional `SHOP_NAME` added to `.env.example`, `serverEnv.shopName()`, README and this file.
+- **Schema additions**: `orders.pending_questions` + `order_items.position`, index changed to `(order_id, position)` — in `supabase/migrations/0001_init_schema.sql`, **not yet applied** to Supabase.
+- **Docs**: README and this file updated for Milestone 1.
+- **Verification** (26 Dec 2026): `pnpm typecheck`, `pnpm lint`, `pnpm build` pass; pure helper assertions (phone, intent classification, language detection, reply formatting, schema/parsing) 79 pass; mocked-DB/Twilio service scenarios 17 pass (clear order, unclear → re-ask → clarification → confirm, editing/cancel, empty extraction, media, errors, languages, notification failure independence). Live WhatsApp E2E is blocked until Supabase migration is applied and Sarvam/Twilio keys are added.
+
+### 7. Documentation
+
+- `README.md`: problem statement, solution, differences, how it works, edge cases, Sarvam model usage, tech stack, Mermaid architecture and order-flow diagrams, data model, environment variables, project structure, getting started, deployment, privacy, testing and evaluation plan, roadmap, limitations.
+- `PROGRESS.md` (this file): current status snapshot and working context.
+
+## What is not built yet
+
+The public site, scaffold and Milestone 1 text-order flow (locally) are in place. The README roadmap is the source of truth; highest-level gaps:
+
+1. **Milestone 1 live verification and deploy** — changes are uncommitted; Supabase migration not applied; Sarvam/Twilio keys not in `.env` yet; Vercel not updated with M1 env/code.
+2. **Shopkeeper-side conversation, pricing and order state machine** — M1 ignores inbound shopkeeper messages. Availability/pricing replies, substitutions, full total confirmation, delivery and payment mode recording are not implemented.
+3. **Voice note orders and voice replies** — Saaras STT, Bulbul TTS, WhatsApp OGG/Opus voice bubbles and Mayura translation/transliteration are not wired into the pipeline yet.
+4. **Photo orders** — wiring Sarvam Vision to extract handwritten lists and confirm them (media currently gets a text-only reply).
+5. **Udhaar/khata persistence and queries** — schema and balance helper exist; DB operations and voice reminders are not wired.
+6. **Samvaad voice call fallback** (stretch) — not started.
+7. **Evaluation harness** — dataset starters and plan exist; runner and recorded metrics not built.
+8. **Demo video** — pending.
+9. **Copy refresh** — the landing CTA still says "the demo video and live link are on the way"; the live link is now up, so update that line when the demo video is ready (or sooner).
+
+## Environment variables
+
+All names are documented in `.env.example`. Never commit real values.
+
+| Variable | Purpose | Exposure |
+|---|---|---|
+| `SARVAM_API_KEY` | Sarvam AI API subscription key | Server only |
+| `TWILIO_ACCOUNT_SID` | Twilio account SID | Server only |
+| `TWILIO_AUTH_TOKEN` | Twilio auth token (signature verification + API auth) | Server only |
+| `TWILIO_WHATSAPP_NUMBER` | Twilio WhatsApp sender (Sandbox default `whatsapp:+14155238886`) | Server only |
+| `SHOPKEEPER_PHONE` | Shopkeeper WhatsApp number | Server only |
+| `SHOP_NAME` | Optional shop display name used when the shop record is first created (default `SarvDukaan Kirana`) | Server only |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL | Public |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key | Public |
+| `SUPABASE_SECRET_KEY` | Supabase server secret key | Server only |
+| `NEXT_PUBLIC_SITE_URL` | Canonical origin override; defaults to `https://sarvdukaan.saibende.in` | Public |
+
+Set these in the Vercel project settings for production; keep local values in `.env` / `.env.local`.
+
+- Local `.env` currently contains only Supabase variables. Sarvam and Twilio keys are intentionally added last to preserve credits.
+- The Supabase tables do **not** exist yet (REST table checks returned `404 PGRST205`); apply `supabase/migrations/0001_init_schema.sql` before live testing.
+
+## Commands and checks
+
+```bash
+pnpm install
+pnpm dev          # local dev server
+pnpm lint         # ESLint
+pnpm typecheck    # tsc --noEmit
+pnpm build        # production build (cacheComponents enabled)
+pnpm start        # serve production build
+```
+
+Last verified 26 Dec 2026 (Milestone 1 code, before commit/push):
+
+- `pnpm typecheck` — passed.
+- `pnpm lint` — 0 errors; 4 warnings in `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` (untracked tooling file, not part of the app, pre-existing baseline).
+- `pnpm build` — passed; routes generated: `/`, `/_not-found`, `/api/health`, `/api/webhooks/twilio`, `/apple-icon.png`, `/icon.svg`, `/manifest.webmanifest`, `/opengraph-image.png`, `/robots.txt`, `/sitemap.xml`.
+- Pure helper checks (temp Node script, no DB/network): **79 assertions passed** — phone normalisation, intent classification (confirm/cancel/continue incl. phrase edge cases), language detection + neutral acknowledgements, reply formatting, fallback/derived questions, JSON schema normalisation/validation.
+- Mocked-DB/Twilio service scenarios (temp Node harness with module loader): **17 scenarios passed** — clear order, unclear → re-ask → clarification → confirm + shopkeeper notification, derived fallback question, greeting/no items, cancel + new order, media unsupported, empty text, shopkeeper ignored, extraction error reply, Hinglish/Hindi/Marathi/English replies, draft edit merge, notification failure independence, empty draft update re-show/re-ask, Hinglish confirm keeps language preference.
+- Live webhook/E2E not yet tested: requires applied Supabase migration + Sarvam/Twilio env keys.
+- Earlier live checks (before M1, deploy `b55dcfa`): `/api/health` `200`, invalid Twilio signature `401`, site endpoints live on `https://sarvdukaan.saibende.in`.
+
+## Working conventions and gotchas
+
+- **Ask before commit, push or deploy** unless explicit permission has already been given for that action.
+- **Never commit secrets** or `.env` / `.env.local`; rotate any key that is exposed. Keep `SUPABASE_SECRET_KEY`, `SARVAM_API_KEY` and Twilio credentials server-side only.
+- **README stays professional and public-facing**; keep internal planning/checklists out of it and update it only for real product/deployment changes.
+- **Next.js 16.5.3 differs from older versions** — read the bundled docs under `node_modules/next/dist/docs/` before writing routes or metadata code.
+  - `cacheComponents` is enabled: do not use `export const dynamic = "force-dynamic"`. Use `await connection()` in routes that need request-time rendering (see `api/health`).
+  - File-based metadata (`opengraph-image.png`, `icon.svg`, etc.) supplies images automatically; leave `openGraph.images` / `twitter.images` unset in layout metadata so they inherit.
+  - The webhook uses `after()` from `next/server` (after the empty TwiML response) for slow processing; `export const maxDuration = 60` gives the LLM reply time to finish. Call `after()` before returning.
+- **Database writes use the server-only Supabase admin client** (`createSupabaseAdminClient` via `SUPABASE_SECRET_KEY`), never a browser client. PostgREST has no multi-statement transaction, so draft item replacement uses insert-new → update-order → delete-old with compensating cleanups; keep that pattern when adding writes.
+- **Do not apply/re-run the migration blindly once applied**; `0001_init_schema.sql` is still unapplied as of 26 Dec 2026.
+- **Windows / PowerShell** is the development shell. Git may warn about LF → CRLF conversion; harmless. pnpm writes progress to stderr.
+- **`AGENTS.md`** at the repo root is generated by `next dev` and is intentionally left untracked; do not include it in commits.
+- **Visual assets** are hand-coded SVG plus raster icons/share card rendered with headless Chrome from those SVGs. External AI image generation was unavailable (empty API balance), so do not rely on it without checking; keep adding vector art where possible.
+- **Twilio Sandbox limits** matter for demos: testers must join the sandbox, opt-ins expire after 3 days of inactivity, and free-form replies only work inside the 24-hour session window. Synchronous Saaras calls are capped around 30 seconds of audio.
+- **Repo state**: branch `main` tracks `origin/main`; remote is `https://github.com/SaiBende/SarvDukaan`; `gh` CLI authenticated as `SaiBende`.
+
+## Key files
+
+```text
+src/
+├─ app/
+│  ├─ api/health/route.ts               GET  /api/health
+│  ├─ api/webhooks/twilio/route.ts       POST /api/webhooks/twilio (verify, dedupe, ack, after())
+│  ├─ globals.css                        Palette, fonts, utilities
+│  ├─ layout.tsx                         Fonts + shared metadata
+│  ├─ page.tsx                           Landing page composition
+│  ├─ robots.ts | sitemap.ts | manifest.ts
+│  ├─ icon.svg | apple-icon.png | opengraph-image.png (+ .alt.txt)
+├─ components/
+│  ├─ brand/logo.tsx                     LogoMark + Logo
+│  ├─ icons.tsx                          Shared stroke icons
+│  ├─ illustrations/                     kirana-shop, voice-note, list-photo, khata
+│  └─ landing/                           Header, hero, how-it-works, order-story,
+│                                        features, sarvam-stack, cta, footer
+└─ lib/
+   ├─ env.ts                             Server env accessors (incl. optional SHOP_NAME)
+   ├─ phone.ts                           WhatsApp phone normalisation
+   ├─ site.ts                            SITE_URL / metadata constants
+   ├─ db/                                client, types, shops, customers, orders, webhook-events
+   ├─ orders/                            types, state, khata, schemas, conversation, service
+   ├─ sarvam/                            client, stt, llm, translate, tts, vision
+   ├─ supabase/                          admin + browser clients
+   └─ twilio/                            client, media download, inbound parser, verify
+supabase/migrations/0001_init_schema.sql
+evals/                                   README + sample cases
+```
+
+## Git history
+
+| Commit | Summary |
+|---|---|
+| `1fff9f8` | Initial commit: project README and gitignore |
+| `ace6581` | chore: scaffold Next.js app with Sarvam AI, Twilio webhook and database schema |
+| `b55dcfa` | feat: redesign landing page and configure sarvdukaan.saibende.in metadata |
+
+Milestone 1 changes (incl. README/PROGRESS updates, `src/lib/db/`, `src/lib/orders/service.ts`, `conversation.ts`, `phone.ts`) are **uncommitted** in the working tree as of 26 Dec 2026. Ask before committing/pushing/deploying.
+
+## How to resume
+
+1. Read `README.md` (product, architecture, data model, roadmap) and this file.
+2. **Before live testing**: apply the full `supabase/migrations/0001_init_schema.sql` in Supabase SQL editor/CLI (tables didn't exist before; includes `pending_questions` + `position`). Then add `SARVAM_API_KEY`, Twilio credentials (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`), `SHOPKEEPER_PHONE` (and optional `SHOP_NAME`) to `.env` — keep `.env` ignored. Join the Twilio Sandbox as the shopkeeper phone so notifications can be delivered.
+3. Run `pnpm typecheck`, `pnpm lint`, `pnpm build`; then `pnpm dev` and expose via HTTPS tunnel (or test on Vercel after deploy). Set Twilio Sandbox inbound URL to `https://<host>/api/webhooks/twilio`. Test: "Bhaiya, dedh kilo atta aur ek Parle-G" → item list → reply "haan" → customer confirmation + shopkeeper message; test unclear "2 atta" → question → "2 kilo" → list → confirm; test edit/cancel; test duplicate MessageSid (should stay one order).
+4. Review `git status`/`git diff` and commit + push Milestone 1 after permission; set env vars in Vercel for production.
+5. Next implementation focus: shopkeeper side (pricing/availability/total confirmation), then voice/photo orchestration (Saaras/Vision → 105B), Mayura/Bulbul replies, khata persistence/reminders and evals.

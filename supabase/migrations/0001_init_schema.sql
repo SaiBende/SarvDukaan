@@ -49,6 +49,8 @@ create table public.orders (
   delivery_charge numeric(10, 2) not null default 0 check (delivery_charge >= 0),
   total numeric(10, 2) check (total is null or total >= 0),
   payment_mode text check (payment_mode is null or payment_mode in ('cash', 'upi', 'udhaar')),
+  pending_questions jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(pending_questions) = 'array'),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -62,6 +64,7 @@ create table public.order_items (
   unit_price numeric(10, 2) check (unit_price is null or unit_price >= 0),
   available boolean,
   note text,
+  position integer not null default 0 check (position >= 0),
   created_at timestamptz not null default now()
 );
 
@@ -91,7 +94,7 @@ create table public.webhook_events (
 create index orders_shop_id_idx on public.orders (shop_id);
 create index orders_customer_id_idx on public.orders (customer_id);
 create index orders_status_idx on public.orders (status);
-create index order_items_order_id_idx on public.order_items (order_id);
+create index order_items_order_id_idx on public.order_items (order_id, position);
 create index khata_entries_customer_id_idx on public.khata_entries (customer_id);
 create index khata_entries_order_id_idx on public.khata_entries (order_id);
 create index webhook_events_created_at_idx on public.webhook_events (created_at desc);

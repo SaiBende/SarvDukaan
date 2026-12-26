@@ -37,6 +37,8 @@ export interface Order {
   deliveryCharge: number;
   total: number | null;
   paymentMode: PaymentMode | null;
+  /** Clarifying questions the bot is still waiting on for this draft. */
+  pendingQuestions: string[];
   createdAt: string;
   updatedAt: string;
   items: OrderItem[];
