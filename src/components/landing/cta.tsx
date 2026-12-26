@@ -35,8 +35,9 @@ export function Cta() {
               </h2>
               <p className="mt-4 max-w-xl text-base leading-7 text-forest-900/75">
                 SarvDukaan is in active development for the Sarvam Year-End
-                Hackathon. Explore the code, architecture and evaluation set on
-                GitHub — the demo video and live link are on the way.
+                Hackathon. Watch the 15-second demo, try the live WhatsApp
+                ordering flow, or explore the code, architecture and evaluation
+                set on GitHub.
               </p>
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <a
@@ -50,10 +51,10 @@ export function Cta() {
                   <ArrowUpRightIcon className="h-4 w-4 opacity-80" />
                 </a>
                 <a
-                  href="#in-action"
+                  href="#demo"
                   className="inline-flex items-center gap-2 rounded-full border border-forest-900/25 bg-cream-50/40 px-5 py-3 text-sm font-semibold text-forest-900 transition-colors hover:bg-cream-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-900 focus-visible:ring-offset-2 focus-visible:ring-offset-saffron-400"
                 >
-                  Replay the order flow
+                  Watch the 15-second demo
                 </a>
               </div>
             </div>

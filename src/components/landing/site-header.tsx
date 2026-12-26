@@ -4,8 +4,9 @@ import { ArrowUpRightIcon, GitHubIcon } from "@/components/icons";
 import { GITHUB_URL } from "@/lib/site";
 
 const navItems = [
+  { href: "#demo", label: "Demo" },
+  { href: "#problem", label: "Problem" },
   { href: "#how-it-works", label: "How it works" },
-  { href: "#in-action", label: "See it in action" },
   { href: "#why", label: "Why SarvDukaan" },
   { href: "#sarvam", label: "Sarvam AI" },
 ];

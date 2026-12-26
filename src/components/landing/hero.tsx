@@ -10,7 +10,8 @@ import {
 const highlights = [
   "No app to install",
   "Hindi, Marathi & English",
-  "Full total before packing",
+  "No extra platform fees or minimum order",
+  "Full total confirmed before packing",
 ];
 
 export function Hero() {
@@ -53,9 +54,11 @@ export function Hero() {
           </h1>
 
           <p className="mt-6 max-w-lg text-base leading-7 text-forest-900/70 sm:text-lg sm:leading-8">
-            SarvDukaan turns a WhatsApp voice note, message or photo of a
-            shopping list into a confirmed kirana order — in Hindi, Marathi or
-            English, with the full total agreed before anything is packed.
+            Order from your neighbourhood kirana shop on WhatsApp — no new app,
+            no dark-store fees or minimum-order rules. SarvDukaan turns a voice
+            note, message or photo of a shopping list into a confirmed order in
+            Hindi, Marathi or English, with the shopkeeper&apos;s own prices
+            and full total agreed before anything is packed.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -67,13 +70,13 @@ export function Hero() {
               <ArrowRightIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
             </a>
             <a
-              href="#in-action"
+              href="#demo"
               className="inline-flex items-center gap-2 rounded-full border border-forest-900/15 bg-cream-50/80 px-5 py-3 text-sm font-semibold text-forest-800 transition-colors hover:border-forest-900/30 hover:bg-cream-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-saffron-500 focus-visible:ring-offset-2 focus-visible:ring-offset-cream-100"
             >
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-saffron-200 text-forest-800">
                 <PlayIcon className="h-3 w-3 translate-x-px" />
               </span>
-              See it in action
+              Watch the 15-second demo
             </a>
           </div>
 

@@ -1,0 +1,70 @@
+import fs from "node:fs";
+import path from "node:path";
+import { PlayIcon } from "@/components/icons";
+
+function getDemoVideoSrc(): string | null {
+  const externalUrl = process.env.NEXT_PUBLIC_DEMO_VIDEO_URL?.trim();
+  if (externalUrl) return externalUrl;
+
+  const localVideo = path.join(process.cwd(), "public", "demo.mp4");
+  return fs.existsSync(localVideo) ? "/demo.mp4" : null;
+}
+
+export function DemoVideo() {
+  const videoSrc = getDemoVideoSrc();
+
+  return (
+    <section
+      id="demo"
+      className="scroll-mt-24 border-y border-forest-900/10 bg-cream-50"
+    >
+      <div className="mx-auto w-full max-w-5xl px-6 py-20 sm:py-24">
+        <div className="mx-auto max-w-2xl text-center">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-clay-600">
+            Watch it work
+          </p>
+          <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight text-forest-900 sm:text-4xl lg:text-[2.75rem] lg:leading-tight">
+            A 15-second order, from voice note to confirmed total.
+          </h2>
+          <p className="mt-4 text-base leading-7 text-forest-900/70">
+            Customer voice note → Saaras v4 transcript → Sarvam 105B item list →
+            the shopkeeper&apos;s bill → total accepted.
+          </p>
+        </div>
+
+        <div className="mx-auto mt-10 max-w-3xl">
+          <div className="overflow-hidden rounded-[2rem] border border-forest-900/10 bg-forest-900 p-2 shadow-[0_36px_80px_-42px_rgba(10,42,33,0.65)]">
+            {videoSrc ? (
+              <video
+                className="aspect-video w-full rounded-[1.5rem] bg-black object-contain"
+                controls
+                playsInline
+                preload="metadata"
+              >
+                <source src={videoSrc} type="video/mp4" />
+                Your browser does not support the video tag.
+              </video>
+            ) : (
+              <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[1.5rem] bg-gradient-to-br from-forest-800 to-forest-900 px-6 text-center text-cream-50">
+                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-saffron-400 text-forest-900 shadow-lg">
+                  <PlayIcon className="h-5 w-5 translate-x-px" />
+                </span>
+                <p className="font-display text-2xl font-semibold">
+                  Demo video coming soon
+                </p>
+                <p className="max-w-md text-sm leading-6 text-cream-50/65">
+                  A 15-second walkthrough of a voice-note order, shopkeeper
+                  pricing and total confirmation is on its way.
+                </p>
+              </div>
+            )}
+          </div>
+          <p className="mt-4 text-center text-xs leading-5 text-forest-900/55">
+            Built with Sarvam Saaras v4 and Sarvam 105B. Live ordering runs on
+            WhatsApp at sarvdukaan.saibende.in.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}

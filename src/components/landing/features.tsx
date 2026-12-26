@@ -36,7 +36,7 @@ const compactFeatures = [
   {
     title: "No surprise charges",
     description:
-      "The full total, including delivery, is shown and confirmed before anything is packed.",
+      "The shopkeeper's own item prices and delivery charge are shown in a full total and confirmed before packing — no hidden platform fees or minimum-order rules added by SarvDukaan.",
     icon: ReceiptIcon,
     tint: "bg-saffron-200 text-forest-800",
   },
@@ -70,7 +70,8 @@ export function Features() {
           </h2>
           <p className="mt-4 text-base leading-7 text-forest-900/70">
             Loose quantities, mixed languages, missing items and udhaar are not
-            afterthoughts — they are part of the flow from the first message.
+            afterthoughts — and neither is keeping everyday orders at the
+            neighbourhood shop instead of a dark store.
           </p>
         </div>
 

@@ -4,6 +4,8 @@ import { ArrowUpRightIcon, GitHubIcon } from "@/components/icons";
 import { AUTHOR_URL, GITHUB_URL, SITE_URL } from "@/lib/site";
 
 const exploreLinks = [
+  { href: "#demo", label: "Demo video" },
+  { href: "#problem", label: "The problem" },
   { href: "#how-it-works", label: "How it works" },
   { href: "#in-action", label: "See it in action" },
   { href: "#why", label: "Why SarvDukaan" },

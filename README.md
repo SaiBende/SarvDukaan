@@ -10,15 +10,22 @@ A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam 
 
 **For customers**
 
-- Quick-commerce apps such as Blinkit, Swiggy Instamart and Zepto can add delivery, handling, small-cart or surge charges, so the final bill may be higher than expected.
-- Many people find it easier to say what they need than to search and tap through an app, especially in their own language.
+- Quick-commerce apps such as Blinkit, Swiggy Instamart and Zepto add delivery, handling, packaging, small-cart and surge charges, so a small everyday grocery run can end up costing much more than expected.
+- Minimum-order values push people to add items they do not need, and dark-store catalogues replace the neighbourhood kirana shop they already know and trust.
+- Many people — especially family members more comfortable in Hindi or Marathi — find it easier to say what they need than to search and tap through an English-first app.
+- The final total can creep up with charges that were not clear when the order started.
 
 **For kirana shops**
 
-- Dark stores compete for the same daily orders.
-- Many shops have no simple way to take and manage orders online.
-- Phone and chat orders can be misheard or forgotten.
+- Dark stores compete for the shop's own neighbourhood orders.
+- Most shops have no simple way to take and manage orders online without another app, commission or delivery fleet.
+- Phone and chat orders are easy to mishear or forget, and there is no transparent way to share availability, prices and the full total before packing.
 - Udhaar (credit) is hard to track and can lead to disputes.
+
+**How SarvDukaan responds**
+
+- Customers keep ordering from their local kirana shop on WhatsApp. The shopkeeper sets the item prices and any delivery charge, and the customer confirms the full total before packing — with no hidden platform fees or minimum-order rules added by SarvDukaan.
+- Neither side needs a new app, and the shop keeps its own customer relationship instead of handing it to a dark store.
 
 ## Solution
 
@@ -27,14 +34,16 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 - No new app to install, for the customer or the shopkeeper
 - Order by voice note, text or photo of a list
 - Hindi and Marathi, including mixed English
-- Full total, including any delivery charge, shown before confirming
+- The shopkeeper's own item prices and delivery charge, shown as a full total before confirming
+- No extra platform fees or minimum-order rules added by SarvDukaan
 
 ### Why it stands apart
 
 - **Zero-install on both sides.** Customers already live on WhatsApp, and shopkeepers already take orders on calls and chat. SarvDukaan adds structure, not another app.
 - **Voice-first, code-mixed by default.** "Bhaiya, dedh kilo atta aur ek Parle-G" is a first-class order, not an edge case. Both sides get replies in their own language and script, and the shopkeeper can reply by voice note.
-- **Trust through confirmation.** Every order is confirmed twice: once for the items, once for the final total (read aloud or itemised). Substitutions are shown as a clear old → new list. No surprise charges, no silent assumptions.
+- **Trust through confirmation — and no platform markup.** Every order is confirmed twice: once for the items, once for the full total (read aloud or itemised). The shopkeeper sets the shop's own prices and delivery charge; no surprise platform fees or minimum-order rules are added. Substitutions are shown as a clear old → new list; nothing is silently assumed.
 - **Built for real kirana operations.** Loose quantities, items running out, substitutions and udhaar are part of the flow, not afterthoughts.
+- **Keeps neighbourhood orders local.** Customers order from their familiar kirana shop on its own WhatsApp number instead of being pushed onto a dark-store catalogue.
 - **Udhaar with a memory.** Every credit and repayment is an entry, so the khata shows a running balance — and reminders can go out as a friendly voice note in the customer's language.
 
 ## How it works
@@ -191,10 +200,12 @@ NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 SUPABASE_SECRET_KEY=
 NEXT_PUBLIC_SITE_URL=https://sarvdukaan.saibende.in
+NEXT_PUBLIC_DEMO_VIDEO_URL=
 ```
 
 - `SHOP_NAME` is optional (default `SarvDukaan Kirana`) and names the shop record created on first contact.
 - `NEXT_PUBLIC_SITE_URL` sets the canonical origin used for metadata, Open Graph, `robots.txt` and `sitemap.xml`. It defaults to `https://sarvdukaan.saibende.in`, so it only needs overriding for preview deployments or another domain.
+- `NEXT_PUBLIC_DEMO_VIDEO_URL` is optional. Leave it unset to use `public/demo.mp4` on the landing page; set it to a direct HTTPS MP4 URL to play the demo video from external storage instead.
 - `NEXT_PUBLIC_*` values are browser-safe. Everything else (`SARVAM_API_KEY`, Twilio credentials, `SUPABASE_SECRET_KEY`) is server-side only and must never reach the client or be committed.
 - `.env*` files belong in `.gitignore`. If a secret key is ever exposed, rotate it in the provider dashboard.
 
@@ -221,8 +232,8 @@ sarvdukaan/
 │  │  ├─ brand/logo.tsx                # Logo mark + wordmark
 │  │  ├─ illustrations/                # Hand-coded SVG art (shop, voice, photo, khata)
 │  │  ├─ icons.tsx                     # Shared stroke icon set
-│  │  └─ landing/                      # Header, hero, how it works, order story,
-│  │                                   # features, Sarvam stack, CTA, footer
+│  │  └─ landing/                      # Header, hero, problem, demo video, how it works,
+│  │                                   # order story, features, Sarvam stack, CTA, footer
 │  └─ lib/
 │     ├─ env.ts                        # Server-side environment accessors
 │     ├─ phone.ts                      # WhatsApp phone normalisation
@@ -242,6 +253,8 @@ sarvdukaan/
 │     ├─ 0001_init_schema.sql          # Tables, indexes, RLS enabled
 │     └─ 0002_pricing_draft.sql        # Partial shopkeeper pricing reply column
 ├─ evals/                              # Evaluation dataset + metric definitions
+├─ public/
+│  └─ demo.mp4                         # Optional landing-page demo recording (see Deployment)
 └─ .env.example                        # Environment variable template (no secrets)
 ```
 
@@ -293,6 +306,14 @@ The app deploys to Vercel with the custom domain `https://sarvdukaan.saibende.in
 3. Point the Twilio WhatsApp Sandbox inbound URL to `https://sarvdukaan.saibende.in/api/webhooks/twilio`.
 
 `NEXT_PUBLIC_SITE_URL` (used for canonical links, Open Graph, `robots.txt` and `sitemap.xml`) defaults to `https://sarvdukaan.saibende.in`. Set it only on preview deployments or alternative domains.
+
+### Landing page demo video
+
+The landing page has a "Watch it work" section directly below the hero (`#demo`, `src/components/landing/demo-video.tsx`) that plays a 15-second demo walkthrough when a video is configured. To add your recording:
+
+1. Drop the clip at `public/demo.mp4` (MP4, ideally H.264/AAC, around 15 seconds, under ~5 MB), commit and push so Vercel rebuilds and deploys — the video appears automatically.
+2. Or set `NEXT_PUBLIC_DEMO_VIDEO_URL` to a direct HTTPS MP4 URL in Vercel and redeploy. (YouTube/Drive share links are web pages, not direct MP4s; use a direct MP4 URL or add an embed component instead.)
+3. Until a video is present, the section shows a friendly "Demo video coming soon" placeholder. Prefer a real screen recording of the flow; with `cacheComponents` static generation, adding the file or env var requires a fresh build/redeploy.
 
 ## Privacy and safety
 
@@ -360,7 +381,8 @@ Metrics we record:
 - [ ] Samvaad voice call fallback for unresponsive shopkeeper (stretch)
 - [ ] Sarvam evaluation set (20–30 orders) with metrics
 - [ ] Test with a real shop
-- [ ] Demo video and live link
+- [x] Live link at [sarvdukaan.saibende.in](https://sarvdukaan.saibende.in)
+- [ ] Demo video on the landing page
 
 ## Limitations
 
