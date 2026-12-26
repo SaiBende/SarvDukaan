@@ -17,7 +17,7 @@ Quick snapshot of what exists, what is live, and what comes next. For the full p
 | Backend scaffold (webhook, SDK wrappers, schema) | ✅ Complete |
 | Milestone 1 — WhatsApp text orders | ✅ Implemented, committed and pushed (`5bf6f53`); ⏳ live WhatsApp testing blocked on migrations + env keys |
 | Milestone 2 — shopkeeper pricing & total confirmation | ✅ Implemented, committed and pushed (`d7e5cc4`); ⏳ live WhatsApp testing blocked on migrations + env keys |
-| Milestone 3 — voice-note orders (Saaras v4) | ✅ Implemented locally; ⏳ uncommitted; live testing blocked on migrations + env keys |
+| Milestone 3 — voice-note orders (Saaras v4) | ✅ Implemented, committed and pushed (`7f1e446`); ⏳ live testing blocked on migrations + env keys |
 | Photo orders, Mayura/Bulbul voice replies, khata persistence, Samvaad | ⏳ Next up |
 | Evaluations runner | ⏳ Dataset starters + README exist; runner not built |
 | Demo video | ⏳ Pending |
@@ -154,7 +154,7 @@ All components are server components (no client-side JS added), responsive at 39
 - **Verification at M2 completion** (26 Dec 2026, local): `pnpm typecheck` pass; `pnpm lint` 0 errors / 4 pre-existing warnings; `pnpm build` pass; **64 pure assertions** (pricing schema/merge/resolve, pricing classification, wording and localisation, state transitions) and **26 mocked-DB/Twilio service scenarios** (full flow, unavailable item + inferred delivery, rejection → reprice → accept, partial draft follow-up, targeted availability question, arithmetic mismatch correction, extraction error, media/no pending, unclear bill replay, priced-order cancel, ack/bill/notification failure independence, language preferences, plus M1 draft regressions). Current totals including M3 are below.
 - **Live testing**: committed and pushed as `d7e5cc4` on `main` (Vercel auto-deploys). Live WhatsApp E2E remains blocked on applying both migrations and adding Sarvam/Twilio env keys in production.
 
-### 8. Milestone 3 — voice-note orders with Saaras v4 (implemented locally, uncommitted, not live-tested)
+### 8. Milestone 3 — voice-note orders with Saaras v4 (committed `7f1e446`, pushed; not yet live-tested)
 
 - **Scope**: inbound voice/audio notes from both customers and shopkeepers. Audio is transcribed with Saaras v4 (`mode: "codemix"`, automatic language detection) and the transcript enters the existing M1 order and M2 pricing flows unchanged. Replies remain text-only; Bulbul voice replies are M4. Photos and other non-audio media keep their friendly unsupported reply. No database migration or schema change.
 - **Voice helpers** (`src/lib/orders/voice.ts`):
@@ -168,7 +168,7 @@ All components are server components (no client-side JS added), responsive at 39
   - Voice language detection (`detectSpokenReplyLanguage`): Devanagari/Marathi markers first, then the Saaras language code (`mr` → marathi, `en` → english, `hi` → hinglish for Roman text, `hi` + Devanagari → hindi), falling back to text detection. Short acknowledgements remain language-neutral so stored preferences are not overwritten; detected spoken language updates customer/shop stored preference like text.
 - **Conversation** (`src/lib/orders/conversation.ts`): extracted `isLanguageNeutralReply`; added `detectSpokenReplyLanguage`, `buildVoiceEmptyReply`, `buildVoiceTranscriptionFailedReply` in Hinglish/Hindi/Marathi/English; updated unsupported-media copy for customers and shopkeepers to say text and voice-note orders are supported while photos are coming soon.
 - **Verification** (26 Dec 2026, local): `pnpm typecheck`, `pnpm lint` (0 errors, 4 pre-existing warnings) and `pnpm build` pass; **67 pure assertions** and **31 mocked-DB/Twilio/Sarvam service scenarios** pass. M3 coverage: full voice flow (customer voice order → confirm → shopkeeper voice pricing → customer voice acceptance), spoken Marathi/English language selection, empty transcript, download/STT failure fallbacks, uppercase/parameterised audio types and filenames, plus all M1/M2 regressions including photo-unsupported handling.
-- **Not yet done**: commit/push/deploy (permission needed) and live WhatsApp E2E (blocked on migrations + Vercel env as above).
+- **Live testing**: committed and pushed as `7f1e446` on `main` (Vercel auto-deploys). Live WhatsApp E2E remains blocked on applying both migrations and adding Sarvam/Twilio/Supabase env keys in production.
 
 ### 9. Documentation
 
@@ -179,7 +179,7 @@ All components are server components (no client-side JS added), responsive at 39
 
 The public site, scaffold, Milestone 1 text-order flow, Milestone 2 pricing/total flow and Milestone 3 voice-note input (customer + shopkeeper) are in place. The README roadmap is the source of truth; highest-level gaps:
 
-1. **Live end-to-end verification and deploy** — M3 changes are uncommitted; M1 (`5bf6f53`) and M2 (`d7e5cc4`) are pushed to `main` and Vercel auto-deploys. Migrations `0001_init_schema.sql` and `0002_pricing_draft.sql` are still unapplied, and Supabase/Twilio/Sarvam env vars must be set in Vercel (local `.env` is populated, but verify `TWILIO_WHATSAPP_NUMBER` is WhatsApp-enabled; Twilio Sandbox sender is `whatsapp:+14155238886`). Apply migrations, configure production env vars and the Twilio webhook, then test live.
+1. **Live end-to-end verification and deploy** — M1 (`5bf6f53`), M2 (`d7e5cc4`) and M3 (`7f1e446`) are pushed to `main` and Vercel auto-deploys. Migrations `0001_init_schema.sql` and `0002_pricing_draft.sql` are still unapplied, and Supabase/Twilio/Sarvam env vars must be set in Vercel (local `.env` is populated, but verify `TWILIO_WHATSAPP_NUMBER` is WhatsApp-enabled; Twilio Sandbox sender is `whatsapp:+14155238886`). Apply migrations, configure production env vars and the Twilio webhook, then test live.
 2. **Outbound voice replies and translation** — inbound voice notes now work (Saaras v4), but Bulbul TTS replies, read-aloud totals and Mayura translation/transliteration are not wired yet; replies are text-only.
 3. **Photo orders** — wiring Sarvam Vision to extract handwritten lists and confirm them (photos/other non-audio media currently get a friendly unsupported reply).
 4. **Structured substitutions and order completion** — M2 marks unavailable items on the bill and excludes them from the total, but an old → new substitute proposal flow is not built; delivery/payment-mode recording (cash, UPI, udhaar) also remains to be wired.
@@ -209,7 +209,7 @@ All names are documented in `.env.example`. Never commit real values.
 Set these in the Vercel project settings for production; keep local values in `.env` / `.env.local`.
 
 - Local `.env` (ignored) now contains Supabase, Sarvam and Twilio values (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`). Never commit it. The local `TWILIO_WHATSAPP_NUMBER` is set to a Twilio number that must be WhatsApp-enabled; if using the Twilio Sandbox, use its sender `whatsapp:+14155238886`.
-- `.env.example` has an uncommitted local edit replacing the `SHOPKEEPER_PHONE` placeholder with a specific number; decide whether to revert before the public commit.
+- `.env.example` now carries `SHOPKEEPER_PHONE=whatsapp:+918975555385` (kept per user decision and committed); swap back to a placeholder if the public template should not include a real number.
 - The Supabase tables do **not** exist yet (REST table checks returned `404 PGRST205`, and even the M1 migration is unapplied); apply `supabase/migrations/0001_init_schema.sql` followed by `supabase/migrations/0002_pricing_draft.sql` before live testing. `0002` adds `orders.pricing_draft`; without it pricing replies that need follow-ups will fail when saving the draft and `priceOrder` will fail when clearing/writing pricing state.
 
 ## Commands and checks
@@ -294,8 +294,9 @@ evals/                                   README + sample cases
 | `b55dcfa` | feat: redesign landing page and configure sarvdukaan.saibende.in metadata |
 | `5bf6f53` | feat: WhatsApp text order pipeline (Milestone 1) — committed and pushed to `origin/main` |
 | `d7e5cc4` | feat: shopkeeper pricing and total confirmation (Milestone 2) — committed and pushed to `origin/main` |
+| `7f1e446` | feat: voice-note orders with Saaras v4 (Milestone 3) — committed and pushed to `origin/main` |
 
-Milestone 3 changes (voice-note input via Saaras v4 in `src/lib/orders/voice.ts`, service/conversation integration, README/PROGRESS updates, and temp test extensions outside the repo) are **uncommitted** in the working tree as of 26 Dec 2026. `.env.example` also has a local user edit. Ask before committing/pushing/deploying.
+Working tree state: Milestone 3 (including the `.env.example` phone edit per user decision) is committed and pushed. Generated `AGENTS.md` remains untracked and must not be committed. Ask before further commits, pushes or deploys.
 
 ## How to resume
 
@@ -305,5 +306,5 @@ Milestone 3 changes (voice-note input via Saaras v4 in `src/lib/orders/voice.ts`
    - M1 path: "Bhaiya, dedh kilo atta aur ek Parle-G" → item list → reply "haan" → customer confirmation + shopkeeper new-order message; test unclear "2 atta" → question → "2 kilo" → list → confirm; test edit/cancel; test duplicate `MessageSid` (still one order).
    - M2 path: shopkeeper replies by text with availability/prices/delivery/total for the latest confirmed order → customer gets an itemised bill → customer replies "haan" (accepted) or "total galat hai" (back to shopkeeper for repricing) or "cancel". Also test partial pricing follow-up, unavailable item, arithmetic mismatch and reprice.
    - M3 path: customer sends a Hinglish/Hindi/Marathi/English voice note → transcribed order list reply → confirm by voice or text → shopkeeper replies by voice note with availability/prices/delivery/total → customer gets the itemised bill → customer accepts/rejects by voice. Test empty/too-long/unclear voice note → friendly retry with order unchanged; test a photo still gets the unsupported reply.
-4. Review `git status`/`git diff`, decide whether to revert the `.env.example` phone placeholder edit, and request permission before committing/pushing Milestone 3. Add the env vars (Supabase, Sarvam, Twilio, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`) in Vercel for production.
+4. Milestone 3 is committed and pushed (`7f1e446`). Add the env vars (Supabase, Sarvam, Twilio, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`) in Vercel for production, and apply the two migrations. Decide later whether to replace the real-looking `SHOPKEEPER_PHONE` in `.env.example` with a generic placeholder.
 5. Next implementation focus: M4 outbound voice replies (Bulbul v4 Flash, OGG/Opus), read-aloud total and Mayura translation/transliteration; then M5 photo orders (Sarvam Vision), khata persistence/reminders, structured substitutions/payment recording, evals and demo video.
