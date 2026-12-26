@@ -39,10 +39,13 @@ import {
   buildShopkeeperTotalRejectedMessage,
   buildTotalAcceptedReply,
   buildTotalRejectedReply,
+  buildVoiceEmptyReply,
+  buildVoiceTranscriptionFailedReply,
   classifyCustomerIntent,
   classifyPricingReply,
   deriveMissingDetailQuestions,
   detectReplyLanguage,
+  detectSpokenReplyLanguage,
   replyLanguageFromStored,
   toStoredLanguage,
   type ReplyLanguage,
@@ -54,22 +57,43 @@ import {
 } from "@/lib/orders/pricing";
 import type { OrderDraft } from "@/lib/orders/schemas";
 import type { Order } from "@/lib/orders/types";
+import {
+  findVoiceMedia,
+  normalizeVoiceTranscript,
+  voiceMediaFilename,
+} from "@/lib/orders/voice";
 import { normalizeWhatsAppPhone } from "@/lib/phone";
 import { extractOrderItems, extractOrderPricing } from "@/lib/sarvam/llm";
-import { sendWhatsAppMessage } from "@/lib/twilio/client";
-import type { InboundWhatsAppMessage } from "@/lib/twilio/inbound";
+import { transcribeAudio } from "@/lib/sarvam/stt";
+import {
+  downloadTwilioMedia,
+  sendWhatsAppMessage,
+} from "@/lib/twilio/client";
+import type {
+  InboundMedia,
+  InboundWhatsAppMessage,
+} from "@/lib/twilio/inbound";
 
 interface CustomerContext {
   shop: ShopRow;
   customer: CustomerRow;
   message: InboundWhatsAppMessage;
   language: ReplyLanguage;
+  text: string;
 }
 
 interface ShopkeeperContext {
   shop: ShopRow;
   message: InboundWhatsAppMessage;
   language: ReplyLanguage;
+  text: string;
+}
+
+type VoiceFallbackKind = "empty" | "failed";
+
+interface VoiceTranscriptionResult {
+  transcript: string;
+  languageCode: string | null;
 }
 
 async function replyToCustomer(customer: CustomerRow, body: string): Promise<void> {
@@ -95,8 +119,82 @@ function customerDisplayName(
   return customer.name ?? message.profileName ?? null;
 }
 
+async function transcribeInboundVoice(
+  message: InboundWhatsAppMessage,
+  audio: InboundMedia,
+): Promise<VoiceTranscriptionResult | null> {
+  try {
+    const file = await downloadTwilioMedia(
+      audio.url,
+      audio.contentType,
+      voiceMediaFilename(audio.contentType),
+    );
+    const result = await transcribeAudio({ audio: file, mode: "codemix" });
+    const transcript = normalizeVoiceTranscript(result.transcript);
+
+    console.info("[orders] voice note transcribed", {
+      messageSid: message.messageSid,
+      contentType: audio.contentType,
+      languageCode: result.languageCode,
+      transcriptLength: transcript.length,
+    });
+
+    return { transcript, languageCode: result.languageCode };
+  } catch (error) {
+    console.error("[orders] voice note transcription failed", {
+      messageSid: message.messageSid,
+      contentType: audio.contentType,
+      error: errorMessage(error),
+    });
+    return null;
+  }
+}
+
+async function replyToVoiceFallback(
+  db: DbClient,
+  message: InboundWhatsAppMessage,
+  isShopkeeper: boolean,
+  kind: VoiceFallbackKind,
+): Promise<void> {
+  const senderPhone = normalizeWhatsAppPhone(message.from);
+  const bodyFor = (language: ReplyLanguage) =>
+    kind === "empty"
+      ? buildVoiceEmptyReply(language)
+      : buildVoiceTranscriptionFailedReply(language);
+
+  if (isShopkeeper) {
+    const shop = await ensureShop(db, {
+      phone: senderPhone,
+      name: serverEnv.shopName(),
+    });
+    await replyToShopkeeper(shop, bodyFor(shopReplyLanguage(shop)));
+    return;
+  }
+
+  const shop = await ensureShop(db, {
+    phone: normalizeWhatsAppPhone(serverEnv.shopkeeperPhone()),
+    name: serverEnv.shopName(),
+  });
+  const customer = await ensureCustomer(db, {
+    shopId: shop.id,
+    phone: senderPhone,
+    name: message.profileName,
+    language: null,
+  });
+
+  await replyToCustomer(
+    customer,
+    bodyFor(replyLanguageFromStored(customer.language)),
+  );
+}
+
 /**
  * Entry point for one inbound WhatsApp message.
+ *
+ * Incoming audio/voice notes are transcribed with Saaras v4 (codemix, auto
+ * language) and then follow the same text order or pricing pipelines below.
+ * Empty or failed transcriptions get a short retry prompt without touching any
+ * order state.
  *
  * Customer flow:
  * - no open order -> extract items with Sarvam 105B -> create draft -> reply
@@ -107,8 +205,8 @@ function customerDisplayName(
  *   or cancels the order
  *
  * Shopkeeper flow:
- * - text reply with availability/prices/total for the latest confirmed order
- *   -> order becomes priced -> itemised bill goes to the customer
+ * - text or voice-note reply with availability/prices/total for the latest
+ *   confirmed order -> order becomes priced -> itemised bill goes to customer
  * - incomplete pricing -> ask follow-up questions and save the partial reply
  *
  * The Twilio webhook has already persisted the event and acknowledged Twilio
@@ -123,9 +221,32 @@ export async function processInboundWhatsAppMessage(
 
   try {
     const shopkeeperPhone = normalizeWhatsAppPhone(serverEnv.shopkeeperPhone());
-    const detected = detectReplyLanguage(message.body);
+    const isShopkeeper = senderPhone === shopkeeperPhone;
+    const audio = findVoiceMedia(message.media);
+    let text = message.body.trim();
+    let detected = detectReplyLanguage(message.body);
 
-    if (senderPhone === shopkeeperPhone) {
+    if (audio) {
+      const transcription = await transcribeInboundVoice(message, audio);
+      if (!transcription) {
+        await replyToVoiceFallback(db, message, isShopkeeper, "failed");
+        return;
+      }
+      text = transcription.transcript;
+      if (!text) {
+        console.info("[orders] voice note transcript empty", {
+          messageSid: message.messageSid,
+        });
+        await replyToVoiceFallback(db, message, isShopkeeper, "empty");
+        return;
+      }
+      detected = detectSpokenReplyLanguage(text, transcription.languageCode);
+      language = detected ?? language;
+    }
+
+    const hasUnsupportedMedia = message.media.length > 0 && !audio;
+
+    if (isShopkeeper) {
       const shop = await ensureShop(db, {
         phone: shopkeeperPhone,
         name: serverEnv.shopName(),
@@ -133,7 +254,13 @@ export async function processInboundWhatsAppMessage(
       });
 
       language = detected ?? shopReplyLanguage(shop);
-      await handleShopkeeperMessage(db, { shop, message, language });
+
+      if (hasUnsupportedMedia) {
+        await replyToShopkeeper(shop, buildShopkeeperMediaUnsupportedReply(language));
+        return;
+      }
+
+      await handleShopkeeperMessage(db, { shop, message, language, text });
       return;
     }
 
@@ -151,7 +278,12 @@ export async function processInboundWhatsAppMessage(
 
     language = detected ?? replyLanguageFromStored(customer.language);
 
-    await handleCustomerMessage(db, { shop, customer, message, language });
+    if (hasUnsupportedMedia) {
+      await replyToCustomer(customer, buildMediaUnsupportedReply(language));
+      return;
+    }
+
+    await handleCustomerMessage(db, { shop, customer, message, language, text });
   } catch (error) {
     console.error("[orders] failed to process WhatsApp message", {
       messageSid: message.messageSid,
@@ -175,14 +307,7 @@ async function handleShopkeeperMessage(
   db: DbClient,
   ctx: ShopkeeperContext,
 ): Promise<void> {
-  const { shop, message, language } = ctx;
-  const text = message.body.trim();
-
-  if (message.media.length > 0) {
-    await replyToShopkeeper(shop, buildShopkeeperMediaUnsupportedReply(language));
-    return;
-  }
-
+  const { shop, language, message, text } = ctx;
   const order = await findConfirmedOrderForShop(db, shop.id);
   if (!order) {
     await replyToShopkeeper(shop, buildNoPendingPricingReply(language));
@@ -315,13 +440,7 @@ async function handleCustomerMessage(
   db: DbClient,
   ctx: CustomerContext,
 ): Promise<void> {
-  const { customer, message, language } = ctx;
-  const text = message.body.trim();
-
-  if (message.media.length > 0) {
-    await replyToCustomer(customer, buildMediaUnsupportedReply(language));
-    return;
-  }
+  const { customer, language, text } = ctx;
 
   const activeOrder = await findActiveOrder(db, customer.id);
 

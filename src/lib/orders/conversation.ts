@@ -22,19 +22,7 @@ const ENGLISH_MARKER_RE =
  */
 export function detectReplyLanguage(text: string): ReplyLanguage | null {
   const trimmed = text.trim();
-  if (!trimmed) return null;
-
-  // "thanks", "ok", "confirm", "cancel karo" etc. are acknowledgements in any
-  // language; keep the stored preference instead of inferring one from them.
-  const tokens = normalizeIntentText(trimmed).split(" ");
-  const isAcknowledgement = tokens.every((token) => CONFIRM_TOKENS.has(token));
-  if (
-    isAcknowledgement ||
-    classifyCustomerIntent(trimmed) !== "continue" ||
-    classifyPricingReply(trimmed) !== "other"
-  ) {
-    return null;
-  }
+  if (!trimmed || isLanguageNeutralReply(trimmed)) return null;
 
   if (DEVANAGARI_RE.test(trimmed)) {
     return MARATHI_DEVANAGARI_RE.test(trimmed) ? "marathi" : "hindi";
@@ -42,6 +30,51 @@ export function detectReplyLanguage(text: string): ReplyLanguage | null {
   if (HINGLISH_MARKER_RE.test(trimmed)) return "hinglish";
   if (ENGLISH_MARKER_RE.test(trimmed)) return "english";
   return null;
+}
+
+/**
+ * True for empty messages and short intent replies (confirm, cancel or pricing
+ * acknowledgement) that should keep the stored language preference unchanged.
+ */
+export function isLanguageNeutralReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+
+  const tokens = normalizeIntentText(trimmed).split(" ");
+  const isAcknowledgement = tokens.every((token) => CONFIRM_TOKENS.has(token));
+  return (
+    isAcknowledgement ||
+    classifyCustomerIntent(trimmed) !== "continue" ||
+    classifyPricingReply(trimmed) !== "other"
+  );
+}
+
+/**
+ * Infers the reply language for a voice note. Short acknowledgements stay
+ * language-neutral; otherwise the STT language code disambiguates Roman
+ * code-mixed speech, while Devanagari script remains the strongest signal.
+ */
+export function detectSpokenReplyLanguage(
+  text: string,
+  speechLanguageCode: string | null | undefined,
+): ReplyLanguage | null {
+  const trimmed = text.trim();
+  if (!trimmed || isLanguageNeutralReply(trimmed)) return null;
+
+  const code = (speechLanguageCode ?? "").trim().toLowerCase();
+  const isMarathiCode = code === "mr" || code.startsWith("mr-") || code.startsWith("mr_");
+  const isHindiCode = code === "hi" || code.startsWith("hi-") || code.startsWith("hi_");
+  const isEnglishCode = code === "en" || code.startsWith("en-") || code.startsWith("en_");
+
+  if (DEVANAGARI_RE.test(trimmed)) {
+    if (isMarathiCode || MARATHI_DEVANAGARI_RE.test(trimmed)) return "marathi";
+    return "hindi";
+  }
+  if (isMarathiCode) return "marathi";
+  if (isEnglishCode) return "english";
+  if (isHindiCode) return "hinglish";
+
+  return detectReplyLanguage(trimmed);
 }
 
 export function replyLanguageFromStored(storedLanguage: string): ReplyLanguage {
@@ -607,13 +640,33 @@ const COPY = {
   },
   mediaUnsupported: {
     hinglish:
-      "Abhi text orders hi chal rahe hain. Apni list type karke bhej dijiye.",
+      "Abhi text aur voice note orders chal rahe hain. Photo support jald aa raha hai — list type karke ya voice note mein bhej dijiye.",
     hindi:
-      "अभी टेक्स्ट ऑर्डर ही चल रहे हैं। अपनी लिस्ट टाइप करके भेज दीजिए।",
+      "अभी टेक्स्ट और वॉइस नोट ऑर्डर चल रहे हैं। फोटो सपोर्ट जल्द आ रहा है — लिस्ट टाइप करके या वॉइस नोट में भेज दीजिए।",
     marathi:
-      "सध्या टेक्स्ट ऑर्डरच सुरू आहेत. तुमची यादी टाइप करून पाठवा.",
+      "सध्या टेक्स्ट आणि व्हॉइस नोट ऑर्डर सुरू आहेत. फोटो सपोर्ट लवकरच येत आहे — यादी टाइप करून किंवा व्हॉइस नोटमध्ये पाठवा.",
     english:
-      "Text orders are supported right now — please type your list and send it.",
+      "Text and voice-note orders are supported right now. Photo lists are coming soon — please type your list or send a voice note.",
+  },
+  voiceEmpty: {
+    hinglish:
+      "Voice note mein baat samajh nahi aayi. Phir se chhota voice note bhejiye ya text mein likh dijiye.",
+    hindi:
+      "वॉइस नोट में बात समझ नहीं आई। फिर से छोटा वॉइस नोट भेजिए या टेक्स्ट में लिख दीजिए।",
+    marathi:
+      "व्हॉइस नोटमधली बात समजली नाही. पुन्हा छोटा व्हॉइस नोट पाठवा किंवा टेक्स्टमध्ये लिहा.",
+    english:
+      "I couldn't make out the voice note. Please send a shorter voice note again or type your message.",
+  },
+  voiceFailed: {
+    hinglish:
+      "Voice note process nahi ho paya. Thodi der baad chhota voice note bhejiye ya text mein likh dijiye.",
+    hindi:
+      "वॉइस नोट प्रोसेस नहीं हो पाया। थोड़ी देर बाद छोटा वॉइस नोट भेजिए या टेक्स्ट में लिख दीजिए।",
+    marathi:
+      "व्हॉइस नोट प्रोसेस करता आला नाही. थोड्या वेळाने छोटा व्हॉइस नोट पाठवा किंवा टेक्स्टमध्ये लिहा.",
+    english:
+      "I couldn't process that voice note. Please try a shorter voice note in a moment or type your message.",
   },
   cancelled: {
     hinglish:
@@ -761,13 +814,13 @@ const COPY = {
   },
   shopMediaUnsupported: {
     hinglish:
-      "Abhi pricing replies text mein hi le rahe hain. Availability aur total text mein bhejiye.",
+      "Abhi pricing text ya voice note se hi le rahe hain. Photo support jald aa raha hai — availability aur total text ya voice note mein bhejiye.",
     hindi:
-      "अभी प्राइसिंग रिप्लाई टेक्स्ट में ही ली जा रही है। उपलब्धता और कुल राशि टेक्स्ट में भेजिए।",
+      "अभी प्राइसिंग टेक्स्ट या वॉइस नोट से ही ली जा रही है। फोटो सपोर्ट जल्द आ रहा है — उपलब्धता और कुल राशि टेक्स्ट या वॉइस नोट में भेजिए।",
     marathi:
-      "सध्या प्राइसिंग रिप्लाय फक्त टेक्स्टमध्येच घेतले जातात. उपलब्धता आणि एकूण रक्कम टेक्स्टमध्ये पाठवा.",
+      "सध्या प्राइसिंग टेक्स्ट किंवा व्हॉइस नोटमधूनच घेतली जाते. फोटो सपोर्ट लवकरच येत आहे — उपलब्धता आणि एकूण रक्कम टेक्स्ट किंवा व्हॉइस नोटमध्ये पाठवा.",
     english:
-      "Pricing replies are text-only right now. Please type availability and the total.",
+      "Pricing replies are accepted as text or voice notes right now. Photo support is coming soon — please send availability and the total as text or a voice note.",
   },
   billIntro: {
     hinglish: "Dukaandaar ne aapka final bill bheja hai:",
@@ -933,6 +986,14 @@ export function buildItemsReply({
 
 export function buildMediaUnsupportedReply(language: ReplyLanguage): string {
   return COPY.mediaUnsupported[language];
+}
+
+export function buildVoiceEmptyReply(language: ReplyLanguage): string {
+  return COPY.voiceEmpty[language];
+}
+
+export function buildVoiceTranscriptionFailedReply(language: ReplyLanguage): string {
+  return COPY.voiceFailed[language];
 }
 
 export function buildCancelledReply(language: ReplyLanguage): string {

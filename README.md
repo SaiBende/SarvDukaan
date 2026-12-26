@@ -4,7 +4,7 @@
 
 A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon) (Dec 25–30, 2026). Track: Open Initiative.
 
-> **Status:** in development. Milestone 1 (WhatsApp text ordering) and Milestone 2 (shopkeeper pricing and total confirmation) are implemented in the codebase; live WhatsApp end-to-end verification and the voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
+> **Status:** in development. Milestone 1 (WhatsApp text ordering), Milestone 2 (shopkeeper pricing and total confirmation) and Milestone 3 (customer and shopkeeper voice-note orders with Saaras v4) are implemented in the codebase; live WhatsApp end-to-end verification and the remaining voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
 
 ## Problem statement
 
@@ -39,10 +39,10 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 
 ## How it works
 
-1. The customer sends an order, for example: "Bhaiya, 2 kilo atta, ek Parle-G aur ek litre tel."
+1. The customer sends an order by text or voice note, for example: "Bhaiya, 2 kilo atta, ek Parle-G aur ek litre tel."
 2. SarvDukaan turns it into an item list and asks about anything unclear (for example, "2 atta" → "2 kilo ya 2 packet?").
 3. The customer confirms the items.
-4. The shopkeeper replies by text with availability, prices and the total, including any delivery charge.
+4. The shopkeeper replies by text or voice note with availability, prices and the total, including any delivery charge.
 5. The customer sees an itemised bill, then confirms the total, rejects it (so the shopkeeper can re-enter it) or cancels.
 6. The shop delivers, and payment (cash, UPI or udhaar) is recorded.
 
@@ -58,6 +58,8 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 | Total looks wrong | The customer rejects the total and the shopkeeper re-enters it |
 | Customer wants udhaar | The shopkeeper marks the order as udhaar; an entry is added to the khata with a running balance |
 | Customer sends a photo | Sarvam Vision extracts the list; the customer confirms it like any other order |
+| Customer or shopkeeper sends a voice note | Saaras v4 transcribes it in codemix mode with automatic language detection, then it follows the same order or pricing flow |
+| Voice note is empty, unclear or too long to transcribe | The sender gets a short retry prompt in their language and their order is left unchanged |
 | Speech or extraction is unsure | The bot re-asks or hands the order to the shopkeeper — it never silently guesses |
 | Shopkeeper replies by voice | Saaras transcribes it; 105B extracts availability, total and delivery charge for the customer to confirm |
 | Shopkeeper does not respond | The customer gets a status update and the order is held or cancelled after a timeout. Stretch: a Samvaad voice agent calls the shopkeeper in Hindi/Marathi to read the order and capture availability/total |
@@ -81,6 +83,7 @@ SarvDukaan is built around Sarvam's Indic speech and language stack. The core or
 - **Never let the model invent prices.** The shopkeeper sets availability and the total; 105B only parses, checks and asks.
 - **Keep item names and numbers out of translation.** Only translate instructions and reply text, so the bill in the customer's language always matches the bill in the shopkeeper's language.
 - **Auto language per message.** Reply in the sender's detected language and script; store customer and shopkeeper language as preferences, not hard limits.
+- **Voice notes stay ephemeral.** Inbound audio is downloaded from Twilio only to transcribe it, sent to Saaras in memory, and never stored in the database. Empty or failed transcriptions get a localised retry prompt instead of touching order state.
 - **Latency and cost.** Call Vision only for images, Bulbul only when a voice reply adds value, and keep voice notes under 30 seconds (the synchronous STT limit).
 
 ## Tech stack
@@ -139,7 +142,8 @@ sequenceDiagram
 
 - The webhook verifies Twilio's signature, records the event and replies to Twilio quickly. Slow steps (speech-to-text, LLM, vision, translate, TTS) run asynchronously and the reply is sent through the Twilio API. This avoids webhook timeouts and duplicate retries.
 - Every incoming message is deduplicated on Twilio's `MessageSid`, so a retried webhook never creates a second order or a second khata entry.
-- Clarifying questions for a draft are stored on the order (`orders.pending_questions`). A draft is only forwarded to the shopkeeper after the customer confirms a complete item list; short confirm/cancel replies are treated as language-neutral so they do not flip the customer's stored language.
+- Clarifying questions for a draft are stored on the order (`orders.pending_questions`). A draft is only forwarded to the shopkeeper after the customer confirms a complete item list; short confirm/cancel replies are treated as language-neutral so they do not flip the customer's stored language. For voice notes, the Saaras language code also disambiguates Roman code-mixed speech (for example Marathi-English versus Hinglish) while Devanagari script remains the strongest signal.
+- Inbound voice notes from both customers and shopkeepers are detected by their `audio/*` media type, downloaded from Twilio with Basic auth, and transcribed with Saaras v4 (`mode: "codemix"`, automatic language detection). The transcript then enters the same order, pricing and language-preference flows as typed text. Empty, failed or over-30-second transcriptions get a short localised retry prompt without changing any order state; photos and other non-audio attachments still receive a friendly unsupported reply.
 - For pricing, the shopkeeper must state the final total; the model never computes or invents it. Item prices are per ordered unit, unavailable items are shown on the bill and excluded from the item subtotal, and an unstated delivery charge is derived deterministically from `total − item subtotal` so the full breakdown is always shown. If the stated prices and total do not add up, the bill is held and the shopkeeper is asked to correct the total. A partial pricing reply (for example, prices now and total later) is saved in `orders.pricing_draft` until the order is complete.
 - Item extraction and pricing parsing use strict JSON schemas and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried).
 - Mayura translates only outbound message text; the canonical order stays in structured JSON, so translation can never change item names or numbers.
@@ -166,7 +170,7 @@ Order status: `draft → confirmed → priced → accepted → delivered` (or `c
 - `delivered`: order handed over; cash / UPI / udhaar recorded.
 - `cancelled` / `expired`: dropped by the customer, the shopkeeper or a timeout.
 
-`orders.pending_questions` stores the clarifying questions the bot is still waiting on for a draft, and `order_items.position` keeps the customer's item order. `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced.
+`orders.pending_questions` stores the clarifying questions the bot is still waiting on for a draft, and `order_items.position` keeps the customer's item order. `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. Voice notes and photos are not stored in the database; only the resulting transcript enters the normal order fields.
 
 Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately.
 
@@ -224,7 +228,7 @@ sarvdukaan/
 │     ├─ phone.ts                      # WhatsApp phone normalisation
 │     ├─ site.ts                       # Site URL, title, description, links
 │     ├─ db/                           # Supabase repositories (shops, customers, orders, webhook events)
-│     ├─ orders/                       # Order types, state machine, khata, schemas, replies, order service
+│     ├─ orders/                       # Order types, state machine, khata, schemas, replies, voice helpers, service
 │     ├─ sarvam/                       # Sarvam AI client + model wrappers
 │     │  ├─ stt.ts                     # Saaras v4 — speech to text
 │     │  ├─ llm.ts                     # Sarvam 105B — extraction + conversation
@@ -296,7 +300,7 @@ The app deploys to Vercel with the custom domain `https://sarvdukaan.saibende.in
 - Each shopkeeper can see only their own shop's orders and khata.
 - Incoming webhook requests are verified with Twilio's signature.
 - No order is placed without the customer's confirmation of both items and total.
-- Only the data needed for orders is stored. Voice notes and photos are processed only to fulfil the order and are not kept longer than needed.
+- Only the data needed for orders is stored. Voice notes are downloaded only for transcription and are not stored in the database; photos are not processed yet.
 - Row Level Security (RLS) is enabled in Supabase, and the secret key is used only from server-side code.
 
 ## Testing and demo
@@ -309,6 +313,7 @@ Test checklist:
 - An unavailable item → substitute or removal → revised total → customer confirms
 - Customer rejects the total → shopkeeper re-enters it
 - Shopkeeper replies by voice note → availability and total are parsed correctly
+- Empty, unclear or overlong voice note → friendly retry prompt and order left unchanged
 - Udhaar recorded, khata balance shown, partial repayment recorded
 - Duplicate webhook delivery → still one order and one khata entry
 - Shopkeeper replies in Hindi/Marathi; customer receives replies in their own language and script
@@ -344,12 +349,12 @@ Metrics we record:
 - [x] Duplicate webhook protection (idempotent `MessageSid`)
 - [x] Shopkeeper text pricing and customer confirmation, rejection or cancellation of the full total
 - [ ] Unavailable item → substitute or remove, with re-confirmation
-- [ ] Voice note orders (Saaras v4, codemix mode)
+- [x] Voice note orders (Saaras v4, codemix mode)
 - [ ] Mayura translation and transliteration for shopkeeper ↔ customer
 - [ ] Udhaar record with running balance
 - [ ] Photo list orders (Sarvam Vision)
 - [ ] Voice replies (Bulbul v4 Flash, OGG/Opus)
-- [ ] Shopkeeper voice-note replies
+- [x] Shopkeeper voice-note replies
 - [ ] Read-aloud total before confirmation
 - [ ] Khata voice reminders
 - [ ] Samvaad voice call fallback for unresponsive shopkeeper (stretch)
@@ -361,10 +366,11 @@ Metrics we record:
 
 - One shop only (the schema is ready for multiple)
 - Prices are entered by the shopkeeper; there is no product and price catalogue yet
-- Pricing replies are text-only for now; voice notes and photos are handled in later milestones
+- Customer and shopkeeper voice-note inputs are supported (Saaras v4, codemix mode, automatic language detection); replies and bills are text-only for now
+- Photo lists are not supported yet; images get a friendly unsupported reply
 - No online payments, maps or delivery fleet
 - The Twilio Sandbox has trial limits: every tester must join it, opt-in expires after 3 days of inactivity, and free-form WhatsApp replies only work inside the 24-hour session window
-- Synchronous Saaras calls are limited to about 30 seconds of audio; longer voice notes need batch STT
+- Synchronous Saaras calls are limited to about 30 seconds of audio; longer voice notes get a friendly retry prompt and would need batch STT (not implemented yet)
 - Native WhatsApp voice-note bubbles require OGG/Opus; other audio formats arrive as regular audio attachments
 - Speech and item extraction can make mistakes (accents, dialects, unusual brand names), so users confirm every order
 
