@@ -1,8 +1,11 @@
-import type { OrderItemDraft } from "@/lib/orders/schemas";
+import type { PricingIssue } from "@/lib/orders/pricing";
+import { roundMoney, type OrderItemDraft } from "@/lib/orders/schemas";
+import type { OrderItem } from "@/lib/orders/types";
 
 export type ReplyLanguage = "hinglish" | "hindi" | "marathi" | "english";
 export type StoredLanguage = "hi-IN" | "mr-IN" | "en-IN";
 export type CustomerIntent = "confirm" | "cancel" | "continue";
+export type PricingDecision = "accept" | "reject" | "cancel" | "other";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/u;
 const MARATHI_DEVANAGARI_RE =
@@ -25,7 +28,11 @@ export function detectReplyLanguage(text: string): ReplyLanguage | null {
   // language; keep the stored preference instead of inferring one from them.
   const tokens = normalizeIntentText(trimmed).split(" ");
   const isAcknowledgement = tokens.every((token) => CONFIRM_TOKENS.has(token));
-  if (isAcknowledgement || classifyCustomerIntent(trimmed) !== "continue") {
+  if (
+    isAcknowledgement ||
+    classifyCustomerIntent(trimmed) !== "continue" ||
+    classifyPricingReply(trimmed) !== "other"
+  ) {
     return null;
   }
 
@@ -314,6 +321,237 @@ export function classifyCustomerIntent(text: string): CustomerIntent {
   return "continue";
 }
 
+const PRICING_ACCEPT_TOKENS = new Set([
+  ...CONFIRM_TOKENS,
+  "total",
+  "bill",
+  "amount",
+  "price",
+  "rupaye",
+  "rupees",
+  "chalega",
+  "accept",
+  "accepted",
+  "barabar",
+  "perfect",
+  "badhiya",
+  "ekdum",
+]);
+
+const PRICING_POSITIVE_CORES = new Set([
+  ...CONFIRM_CORES,
+  "chalega",
+  "accept",
+  "accepted",
+  "barabar",
+  "perfect",
+  "badhiya",
+]);
+
+const PRICING_NEGATIVE_CORES = new Set([
+  "nahi",
+  "nahin",
+  "na",
+  "no",
+  "nako",
+  "galat",
+  "wrong",
+  "incorrect",
+  "reject",
+  "rejected",
+  "zyada",
+  "jyada",
+  "kam",
+  "not",
+  "never",
+  "नहीं",
+  "नको",
+  "गलत",
+  "कम",
+  "ज़्यादा",
+  "ज्यादा",
+]);
+
+const PRICING_REJECT_TOKENS = new Set([
+  ...PRICING_NEGATIVE_CORES,
+  "total",
+  "bill",
+  "amount",
+  "price",
+  "rupaye",
+  "rupees",
+  "paisa",
+  "paise",
+  "hai",
+  "hain",
+  "ho",
+  "raha",
+  "rahi",
+  "rahe",
+  "lag",
+  "lagta",
+  "lagti",
+  "is",
+  "ye",
+  "yeh",
+  "kya",
+  "sahi",
+  "theek",
+  "thik",
+  "bahut",
+  "bohot",
+  "karo",
+  "kar",
+  "do",
+  "dena",
+  "de",
+  "dijiye",
+  "bhejo",
+  "phir",
+  "se",
+  "dobara",
+  "change",
+  "badlo",
+  "badal",
+  "update",
+  "correct",
+  "right",
+  "aapka",
+  "apka",
+  "mera",
+  "meri",
+  "order",
+  "ka",
+  "ki",
+  "ke",
+  "mein",
+  "me",
+  "hoga",
+  "hua",
+  "hui",
+  "bilkul",
+  "ji",
+  "bhai",
+  "bhaiya",
+  "yaar",
+  "please",
+  "pls",
+  "to",
+  "toh",
+  "i",
+  "want",
+  "this",
+  "that",
+  "the",
+  "it",
+  "my",
+  "kitna",
+  "kyun",
+  "kyu",
+  "aise",
+  "kaise",
+  "kyun",
+  "mat",
+  "dena",
+  "padta",
+  "padti",
+  "lagta",
+  "lagti",
+  "lag",
+  "lag raha",
+  "lag rahi",
+  "zyada",
+  "ज्यादा",
+  "ज़्यादा",
+  "गलत",
+  "नहीं",
+  "नको",
+  "नही",
+  "कम",
+  "बहुत",
+  "ज्यादा",
+  "ज़्यादा",
+  "बिल",
+  "कुल",
+  "रकम",
+  "राशि",
+  "है",
+  "हैं",
+  "हो",
+  "रहा",
+  "रही",
+  "सही",
+  "ठीक",
+  "करो",
+  "कर",
+  "दो",
+  "दीजिए",
+  "भेजो",
+  "फिर",
+  "से",
+  "दोबारा",
+  "का",
+  "की",
+  "के",
+  "में",
+  "मे",
+  "ऑर्डर",
+  "आर्डर",
+  "जी",
+  "भाई",
+  "भैया",
+  "यार",
+  "प्लीज",
+  "नया",
+  "नई",
+  "बदलो",
+  "बदल",
+  "करना",
+  "होगा",
+  "हुआ",
+  "हुई",
+]);
+
+function isPricingNumberToken(token: string): boolean {
+  return /^(?:₹|rs\.?|inr)?\d+$/iu.test(token);
+}
+
+/**
+ * Classifies a customer's reply to a priced bill. Confirmation uses the same
+ * strict vocabulary as draft confirmation; rejection is deliberately narrow
+ * so a question or an unrelated message does not accidentally reopen pricing.
+ */
+export function classifyPricingReply(text: string): PricingDecision {
+  const normalized = normalizeIntentText(text);
+  if (!normalized) return "other";
+
+  if (classifyCustomerIntent(text) === "cancel") return "cancel";
+
+  const tokens = normalized.split(" ");
+  const tokenAllowed = (allowed: Set<string>) => (token: string) =>
+    allowed.has(token) || isPricingNumberToken(token);
+
+  if (
+    tokens.length <= 10 &&
+    tokens.some((token) => PRICING_NEGATIVE_CORES.has(token)) &&
+    tokens.every(tokenAllowed(PRICING_REJECT_TOKENS))
+  ) {
+    return "reject";
+  }
+
+  if (classifyCustomerIntent(text) === "confirm") return "accept";
+
+  if (
+    tokens.length <= 8 &&
+    tokens.some((token) => PRICING_POSITIVE_CORES.has(token)) &&
+    tokens.every(tokenAllowed(PRICING_ACCEPT_TOKENS))
+  ) {
+    return "accept";
+  }
+
+  return "other";
+}
+
 export function formatQuantity(value: number): string {
   if (Number.isInteger(value)) return String(value);
   return value.toFixed(2).replace(/\.?0+$/, "");
@@ -420,6 +658,182 @@ const COPY = {
     hindi: "{qty} {name} — किस यूनिट में? (जैसे kg, packet, litre, piece)",
     marathi: "{qty} {name} — कोणत्या युनिटमध्ये? (उदा. kg, packet, litre, piece)",
     english: "{qty} {name} — which unit? (e.g. kg, packet, litre, piece)",
+  },
+  shopNewOrderTitle: {
+    hinglish: "Naya order confirm hua (SarvDukaan):",
+    hindi: "नया ऑर्डर कन्फर्म हुआ (SarvDukaan):",
+    marathi: "नवीन ऑर्डर कन्फर्म झाली (SarvDukaan):",
+    english: "New order confirmed (SarvDukaan):",
+  },
+  shopNewOrderAsk: {
+    hinglish: "Availability aur total (delivery charge ke saath) reply kijiye.",
+    hindi: "उपलब्धता और कुल राशि (डिलीवरी चार्ज सहित) भेज दीजिए।",
+    marathi: "उपलब्धता आणि एकूण रक्कम (डिलिव्हरी चार्जसह) कळवा.",
+    english: "Reply with availability and the final total (including any delivery charge).",
+  },
+  shopPricingPromptIntro: {
+    hinglish: "Is order ki availability aur total bhejiye:",
+    hindi: "इस ऑर्डर की उपलब्धता और कुल राशि भेज दीजिए:",
+    marathi: "या ऑर्डरची उपलब्धता आणि एकूण रक्कम कळवा:",
+    english: "Send availability and the total for this order:",
+  },
+  shopPricingQuestionsIntro: {
+    hinglish: "Bill bhejne se pehle ek baat confirm karni hai:",
+    hindi: "बिल भेजने से पहले एक बात कन्फर्म करनी है:",
+    marathi: "बिल पाठवण्याआधी एक गोष्ट कन्फर्म करायची आहे:",
+    english: "One quick thing to confirm before I send the bill:",
+  },
+  shopPricingQuestionsFooter: {
+    hinglish: "Bata dijiye, phir bill customer ko bhej denge.",
+    hindi: "बता दीजिए, फिर बिल ग्राहक को भेज देंगे।",
+    marathi: "सांगा, मग बिल ग्राहकाला पाठवू.",
+    english: "Let me know and I'll send the bill to the customer.",
+  },
+  pricingMissingAvailability: {
+    hinglish: "{name} — available hai ya nahi?",
+    hindi: "{name} — उपलब्ध है या नहीं?",
+    marathi: "{name} — उपलब्ध आहे की नाही?",
+    english: "{name} — is it available?",
+  },
+  pricingTotalMissing: {
+    hinglish: "Final total kitna hai? (delivery charge ke saath)",
+    hindi: "कुल राशि कितनी है? (डिलीवरी चार्ज सहित)",
+    marathi: "एकूण रक्कम किती आहे? (डिलिव्हरी चार्जसह)",
+    english: "What is the final total? (including any delivery charge)",
+  },
+  pricingMismatch: {
+    hinglish:
+      "Hisab se {computed} banta hai, lekin aapne total {stated} likha hai. Sahi total bataiye.",
+    hindi:
+      "हिसाब से {computed} बनता है, लेकिन आपने कुल {stated} लिखा है। सही कुल राशि बताइए।",
+    marathi:
+      "हिशोबाने {computed} होते, पण तुम्ही एकूण {stated} लिहिले आहे. बरोबर एकूण रक्कम सांगा.",
+    english:
+      "The items and delivery add up to {computed}, but you wrote {stated} as the total. Please send the correct total.",
+  },
+  shopBillSentTitle: {
+    hinglish: "Bill customer ko bhej diya gaya:",
+    hindi: "बिल ग्राहक को भेज दिया गया:",
+    marathi: "बिल ग्राहकाला पाठवले आहे:",
+    english: "Bill sent to the customer:",
+  },
+  shopWaitingForCustomer: {
+    hinglish: "Customer ke confirm karne par hum batayenge.",
+    hindi: "ग्राहक के कन्फर्म करने पर हम बताएँगे।",
+    marathi: "ग्राहकाने कन्फर्म केल्यावर आम्ही कळवू.",
+    english: "I'll let you know once the customer confirms.",
+  },
+  shopTotalAccepted: {
+    hinglish: "Customer ne total {total} confirm kar diya!",
+    hindi: "ग्राहक ने कुल {total} कन्फर्म कर दिया!",
+    marathi: "ग्राहकाने एकूण {total} कन्फर्म केले!",
+    english: "The customer confirmed the total of {total}!",
+  },
+  shopAcceptedNext: {
+    hinglish: "Order accept ho gaya. Delivery aur payment ka intezaam kijiye.",
+    hindi: "ऑर्डर स्वीकार हो गया। डिलीवरी और पेमेंट का इंतज़ाम कीजिए।",
+    marathi: "ऑर्डर स्वीकार झाली. डिलिव्हरी आणि पेमेंटची व्यवस्था करा.",
+    english: "The order is accepted. Please arrange delivery and payment.",
+  },
+  shopTotalRejected: {
+    hinglish: "Customer ne total {total} reject kar diya.",
+    hindi: "ग्राहक ने कुल {total} रिजेक्ट कर दिया।",
+    marathi: "ग्राहकाने एकूण {total} नाकारले.",
+    english: "The customer rejected the total of {total}.",
+  },
+  shopRejectedAsk: {
+    hinglish: "Sahi availability, prices aur naya total reply kijiye.",
+    hindi: "सही उपलब्धता, कीमतें और नई कुल राशि भेज दीजिए।",
+    marathi: "बरोबर उपलब्धता, किंमती आणि नवीन एकूण रक्कम कळवा.",
+    english: "Reply with the correct availability, prices and a new total.",
+  },
+  shopOrderCancelled: {
+    hinglish: "Customer ne order cancel kar diya.",
+    hindi: "ग्राहक ने ऑर्डर कैंसिल कर दिया।",
+    marathi: "ग्राहकाने ऑर्डर कॅन्सल केली.",
+    english: "The customer cancelled the order.",
+  },
+  noPendingPricing: {
+    hinglish: "Abhi koi confirmed order pricing ke liye pending nahi hai.",
+    hindi: "अभी कोई कन्फर्म ऑर्डर प्राइसिंग के लिए पेंडिंग नहीं है।",
+    marathi: "सध्या कोणतीही कन्फर्म ऑर्डर प्राइसिंगसाठी प्रलंबित नाही.",
+    english: "There is no confirmed order waiting for pricing right now.",
+  },
+  shopMediaUnsupported: {
+    hinglish:
+      "Abhi pricing replies text mein hi le rahe hain. Availability aur total text mein bhejiye.",
+    hindi:
+      "अभी प्राइसिंग रिप्लाई टेक्स्ट में ही ली जा रही है। उपलब्धता और कुल राशि टेक्स्ट में भेजिए।",
+    marathi:
+      "सध्या प्राइसिंग रिप्लाय फक्त टेक्स्टमध्येच घेतले जातात. उपलब्धता आणि एकूण रक्कम टेक्स्टमध्ये पाठवा.",
+    english:
+      "Pricing replies are text-only right now. Please type availability and the total.",
+  },
+  billIntro: {
+    hinglish: "Dukaandaar ne aapka final bill bheja hai:",
+    hindi: "दुकानदार ने आपका फाइनल बिल भेजा है:",
+    marathi: "दुकानदाराने तुमचे फायनल बिल पाठवले आहे:",
+    english: "The shopkeeper sent your final bill:",
+  },
+  billUnavailable: {
+    hinglish: "Abhi available nahi",
+    hindi: "अभी उपलब्ध नहीं",
+    marathi: "सध्या उपलब्ध नाही",
+    english: "Not available",
+  },
+  billSubtotalLabel: {
+    hinglish: "Items total",
+    hindi: "आइटम्स का कुल",
+    marathi: "वस्तूंची बेरीज",
+    english: "Items total",
+  },
+  billDeliveryLabel: {
+    hinglish: "Delivery",
+    hindi: "डिलीवरी",
+    marathi: "डिलिव्हरी",
+    english: "Delivery",
+  },
+  billTotalLabel: {
+    hinglish: "Total",
+    hindi: "कुल",
+    marathi: "एकूण",
+    english: "Total",
+  },
+  billConfirmPrompt: {
+    hinglish:
+      'Sab sahi hai? Confirm karein. Total galat ho to "nahi" likh dijiye.',
+    hindi:
+      'सब सही है? कन्फर्म करें। कुल राशि गलत हो तो "नहीं" लिख दीजिए।',
+    marathi:
+      'सर्व बरोबर आहे? कन्फर्म करा. एकूण रक्कम चुकीची असल्यास "नाही" लिहा.',
+    english:
+      'Does everything look right? Reply to confirm, or say "no" if the total is wrong.',
+  },
+  totalAccepted: {
+    hinglish:
+      "Total confirm ho gaya! Aapka order accept ho gaya hai. Dukaandaar jaldi delivery karenge.",
+    hindi:
+      "कुल राशि कन्फर्म हो गई! आपका ऑर्डर स्वीकार हो गया है। दुकानदार जल्दी डिलीवरी करेंगे।",
+    marathi:
+      "एकूण रक्कम कन्फर्म झाली! तुमची ऑर्डर स्वीकार झाली आहे. दुकानदार लवकर डिलिव्हरी करतील.",
+    english:
+      "Total confirmed! Your order is accepted. The shopkeeper will deliver it soon.",
+  },
+  totalRejected: {
+    hinglish:
+      "Theek hai, humne dukaandaar ko naya total bhejne ke liye bol diya hai. Update aate hi batayenge.",
+    hindi:
+      "ठीक है, हमने दुकानदार को नई कुल राशि भेजने के लिए कह दिया है। अपडेट आते ही बताएँगे।",
+    marathi:
+      "ठीक आहे, आम्ही दुकानदाराला नवीन एकूण रक्कम पाठवायला सांगितले आहे. अपडेट आल्यावर लगेच कळवू.",
+    english:
+      "Okay, I've asked the shopkeeper to send a new total. I'll update you as soon as it arrives.",
+  },
+  customerLabel: {
+    hinglish: "Customer:",
+    hindi: "ग्राहक:",
+    marathi: "ग्राहक:",
+    english: "Customer:",
   },
 } as const satisfies Record<string, Record<ReplyLanguage, string>>;
 
@@ -537,24 +951,280 @@ export function buildErrorMessage(language: ReplyLanguage): string {
   return COPY.error[language];
 }
 
+export function buildTotalAcceptedReply(language: ReplyLanguage): string {
+  return COPY.totalAccepted[language];
+}
+
+export function buildTotalRejectedReply(language: ReplyLanguage): string {
+  return COPY.totalRejected[language];
+}
+
+export function formatMoney(value: number): string {
+  return `₹${formatQuantity(roundMoney(Math.max(0, value)))}`;
+}
+
+type PricedBillItem = Pick<
+  OrderItem,
+  "name" | "quantity" | "unit" | "available" | "unitPrice" | "note"
+>;
+
+function formatBillItemLine(item: PricedBillItem, language: ReplyLanguage): string {
+  const base = formatOrderItemLine(item);
+  const note = item.note?.trim() ? ` (${item.note.trim()})` : "";
+
+  if (item.available === false) {
+    return `${base} — ${COPY.billUnavailable[language]}${note}`;
+  }
+
+  if (item.unitPrice !== null) {
+    const perUnit = item.unit
+      ? `${formatMoney(item.unitPrice)}/${item.unit}`
+      : formatMoney(item.unitPrice);
+    if (item.quantity !== null) {
+      const lineTotal = formatMoney(roundMoney(item.unitPrice * item.quantity));
+      return `${base} — ${perUnit} = ${lineTotal}${note}`;
+    }
+    return `${base} — ${perUnit}${note}`;
+  }
+
+  return `${base}${note}`;
+}
+
+function computeBillSubtotal(items: readonly PricedBillItem[]): number | null {
+  let sum = 0;
+  for (const item of items) {
+    if (item.available === false) continue;
+    if (item.unitPrice === null || item.quantity === null) return null;
+    sum += item.unitPrice * item.quantity;
+  }
+  return roundMoney(sum);
+}
+
+export interface PricedBillInput {
+  items: readonly PricedBillItem[];
+  deliveryCharge: number;
+  total: number;
+  language: ReplyLanguage;
+}
+
+/** Final bill sent to the customer after the shopkeeper prices the order. */
+export function buildPricedBillReply({
+  items,
+  deliveryCharge,
+  total,
+  language,
+}: PricedBillInput): string {
+  const subtotal = computeBillSubtotal(items);
+  const summary: string[] = [];
+
+  if (subtotal !== null) {
+    summary.push(`${COPY.billSubtotalLabel[language]}: ${formatMoney(subtotal)}`);
+  }
+  if (deliveryCharge > 0) {
+    summary.push(`${COPY.billDeliveryLabel[language]}: ${formatMoney(deliveryCharge)}`);
+  }
+  summary.push(`${COPY.billTotalLabel[language]}: ${formatMoney(total)}`);
+
+  return joinBlocks([
+    COPY.billIntro[language],
+    bullets(items.map((item) => formatBillItemLine(item, language))),
+    summary.join("\n"),
+    COPY.billConfirmPrompt[language],
+  ]);
+}
+
+export function buildPricingIssuesQuestions(
+  issues: readonly PricingIssue[],
+  unclear: readonly string[],
+  language: ReplyLanguage,
+): string[] {
+  const questions: string[] = [];
+
+  for (const issue of issues) {
+    switch (issue.kind) {
+      case "availability":
+        questions.push(
+          formatTemplate(COPY.pricingMissingAvailability[language], {
+            name: issue.itemName,
+          }),
+        );
+        break;
+      case "total_missing":
+        questions.push(COPY.pricingTotalMissing[language]);
+        break;
+      case "total_mismatch":
+        questions.push(
+          formatTemplate(COPY.pricingMismatch[language], {
+            computed: formatMoney(issue.computedTotal),
+            stated: formatMoney(issue.statedTotal),
+          }),
+        );
+        break;
+    }
+  }
+
+  questions.push(...unclear);
+  return cleanQuestions(questions);
+}
+
+export function buildPricingQuestionsReply(
+  questions: readonly string[],
+  language: ReplyLanguage,
+): string {
+  const cleaned = cleanQuestions([...questions]);
+  if (cleaned.length === 0) return COPY.shopNewOrderAsk[language];
+
+  return joinBlocks([
+    COPY.shopPricingQuestionsIntro[language],
+    bullets(cleaned),
+    COPY.shopPricingQuestionsFooter[language],
+  ]);
+}
+
+export function buildShopkeeperPricingPrompt(
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[],
+  language: ReplyLanguage,
+): string {
+  return joinBlocks([
+    COPY.shopPricingPromptIntro[language],
+    bullets(items.map(formatOrderItemLine)),
+    COPY.shopNewOrderAsk[language],
+  ]);
+}
+
+export function buildNoPendingPricingReply(language: ReplyLanguage): string {
+  return COPY.noPendingPricing[language];
+}
+
+export function buildShopkeeperMediaUnsupportedReply(language: ReplyLanguage): string {
+  return COPY.shopMediaUnsupported[language];
+}
+
+function customerLabel(
+  customerName: string | null,
+  customerPhone: string,
+  language: ReplyLanguage,
+): string {
+  const customer = customerName
+    ? `${customerName} (${customerPhone})`
+    : customerPhone;
+  return `${COPY.customerLabel[language]} ${customer}`;
+}
+
 export interface ShopkeeperOrderInput {
   customerName: string | null;
   customerPhone: string;
   items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+  language?: ReplyLanguage;
 }
 
 export function buildShopkeeperNewOrderMessage({
   customerName,
   customerPhone,
   items,
+  language = "hinglish",
 }: ShopkeeperOrderInput): string {
-  const customer = customerName
-    ? `${customerName} (${customerPhone})`
-    : customerPhone;
+  return joinBlocks([
+    COPY.shopNewOrderTitle[language],
+    bullets(items.map(formatOrderItemLine)),
+    customerLabel(customerName, customerPhone, language),
+    COPY.shopNewOrderAsk[language],
+  ]);
+}
+
+export interface ShopkeeperPricingAckInput {
+  customerName: string | null;
+  customerPhone: string;
+  deliveryCharge: number;
+  total: number;
+  language: ReplyLanguage;
+}
+
+export function buildShopkeeperPricingAck({
+  customerName,
+  customerPhone,
+  deliveryCharge,
+  total,
+  language,
+}: ShopkeeperPricingAckInput): string {
+  const totalLine =
+    `${COPY.billTotalLabel[language]}: ${formatMoney(total)}` +
+    (deliveryCharge > 0
+      ? ` (${COPY.billDeliveryLabel[language]}: ${formatMoney(deliveryCharge)})`
+      : "");
 
   return joinBlocks([
-    "Naya order confirm hua (SarvDukaan):",
-    bullets(items.map(formatOrderItemLine)),
-    `Customer: ${customer}`,
+    COPY.shopBillSentTitle[language],
+    customerLabel(customerName, customerPhone, language),
+    totalLine,
+    COPY.shopWaitingForCustomer[language],
+  ]);
+}
+
+export interface ShopkeeperTotalAcceptedInput {
+  customerName: string | null;
+  customerPhone: string;
+  total: number;
+  language: ReplyLanguage;
+}
+
+export function buildShopkeeperTotalAcceptedMessage({
+  customerName,
+  customerPhone,
+  total,
+  language,
+}: ShopkeeperTotalAcceptedInput): string {
+  return joinBlocks([
+    formatTemplate(COPY.shopTotalAccepted[language], {
+      total: formatMoney(total),
+    }),
+    customerLabel(customerName, customerPhone, language),
+    COPY.shopAcceptedNext[language],
+  ]);
+}
+
+export interface ShopkeeperTotalRejectedInput {
+  customerName: string | null;
+  customerPhone: string;
+  total: number;
+  customerMessage?: string;
+  language: ReplyLanguage;
+}
+
+export function buildShopkeeperTotalRejectedMessage({
+  customerName,
+  customerPhone,
+  total,
+  customerMessage,
+  language,
+}: ShopkeeperTotalRejectedInput): string {
+  const blocks = [
+    formatTemplate(COPY.shopTotalRejected[language], {
+      total: formatMoney(total),
+    }),
+    customerLabel(customerName, customerPhone, language),
+  ];
+
+  const message = customerMessage?.trim();
+  if (message) blocks.push(`"${message.slice(0, 500)}"`);
+  blocks.push(COPY.shopRejectedAsk[language]);
+
+  return joinBlocks(blocks);
+}
+
+export interface ShopkeeperOrderCancelledInput {
+  customerName: string | null;
+  customerPhone: string;
+  language: ReplyLanguage;
+}
+
+export function buildShopkeeperOrderCancelledMessage({
+  customerName,
+  customerPhone,
+  language,
+}: ShopkeeperOrderCancelledInput): string {
+  return joinBlocks([
+    COPY.shopOrderCancelled[language],
+    customerLabel(customerName, customerPhone, language),
   ]);
 }

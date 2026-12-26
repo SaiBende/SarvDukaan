@@ -4,7 +4,7 @@
 
 A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon) (Dec 25–30, 2026). Track: Open Initiative.
 
-> **Status:** in development. Milestone 1 (WhatsApp text ordering) is implemented in the codebase; the live demo and voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
+> **Status:** in development. Milestone 1 (WhatsApp text ordering) and Milestone 2 (shopkeeper pricing and total confirmation) are implemented in the codebase; live WhatsApp end-to-end verification and the voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
 
 ## Problem statement
 
@@ -42,8 +42,8 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 1. The customer sends an order, for example: "Bhaiya, 2 kilo atta, ek Parle-G aur ek litre tel."
 2. SarvDukaan turns it into an item list and asks about anything unclear (for example, "2 atta" → "2 kilo ya 2 packet?").
 3. The customer confirms the items.
-4. The shopkeeper marks availability and enters the total, including any delivery charge.
-5. The customer confirms the total.
+4. The shopkeeper replies by text with availability, prices and the total, including any delivery charge.
+5. The customer sees an itemised bill, then confirms the total, rejects it (so the shopkeeper can re-enter it) or cancels.
 6. The shop delivers, and payment (cash, UPI or udhaar) is recorded.
 
 ## Handling real-world cases
@@ -54,7 +54,7 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 |---|---|
 | Item or quantity is unclear | The bot asks one short clarifying question before building the list |
 | Item is out of stock | The shopkeeper marks it unavailable and proposes a substitute or removal; the customer confirms the revised list and total |
-| Customer changes their mind | The customer can edit or cancel while the order is still in `draft` |
+| Customer changes their mind | The customer can edit or cancel while the order is still in `draft`, and cancel it after seeing the bill |
 | Total looks wrong | The customer rejects the total and the shopkeeper re-enters it |
 | Customer wants udhaar | The shopkeeper marks the order as udhaar; an entry is added to the khata with a running balance |
 | Customer sends a photo | Sarvam Vision extracts the list; the customer confirms it like any other order |
@@ -140,7 +140,8 @@ sequenceDiagram
 - The webhook verifies Twilio's signature, records the event and replies to Twilio quickly. Slow steps (speech-to-text, LLM, vision, translate, TTS) run asynchronously and the reply is sent through the Twilio API. This avoids webhook timeouts and duplicate retries.
 - Every incoming message is deduplicated on Twilio's `MessageSid`, so a retried webhook never creates a second order or a second khata entry.
 - Clarifying questions for a draft are stored on the order (`orders.pending_questions`). A draft is only forwarded to the shopkeeper after the customer confirms a complete item list; short confirm/cancel replies are treated as language-neutral so they do not flip the customer's stored language.
-- Item extraction uses a strict JSON schema and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried).
+- For pricing, the shopkeeper must state the final total; the model never computes or invents it. Item prices are per ordered unit, unavailable items are shown on the bill and excluded from the item subtotal, and an unstated delivery charge is derived deterministically from `total − item subtotal` so the full breakdown is always shown. If the stated prices and total do not add up, the bill is held and the shopkeeper is asked to correct the total. A partial pricing reply (for example, prices now and total later) is saved in `orders.pricing_draft` until the order is complete.
+- Item extraction and pricing parsing use strict JSON schemas and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried).
 - Mayura translates only outbound message text; the canonical order stays in structured JSON, so translation can never change item names or numbers.
 - Bulbul replies are converted to OGG/Opus before sending so WhatsApp shows a native voice-note bubble; voice notes longer than 30 seconds use the batch STT endpoint.
 - Sarvam API errors are retried with exponential backoff on 429/5xx only; 4xx errors (invalid request, auth, exhausted credits) are surfaced immediately instead of being retried.
@@ -151,21 +152,21 @@ sequenceDiagram
 |---|---|
 | shops | id, name, phone, language, delivery_charge |
 | customers | id, shop_id, phone, name, language, created_at |
-| orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, pending_questions, created_at, updated_at |
+| orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, pending_questions, pricing_draft, created_at, updated_at |
 | order_items | id, order_id, name, quantity, unit, unit_price, available, note, position |
 | khata_entries | id, customer_id, order_id, amount, type, note, created_at |
 | webhook_events | id, message_sid (unique), from_phone, payload, processed_at |
 
-Order status: `draft → confirmed → priced → accepted → delivered` (or `cancelled` / `expired` from any active state).
+Order status: `draft → confirmed → priced → accepted → delivered` (or `cancelled` / `expired` from any active state). A priced order whose total the customer rejects returns to `confirmed` so the shopkeeper can re-enter pricing.
 
 - `draft`: order is being collected.
-- `confirmed`: customer confirmed the item list.
-- `priced`: shopkeeper entered availability and the total.
+- `confirmed`: customer confirmed the item list; waiting for the shopkeeper to set availability and the total.
+- `priced`: shopkeeper entered availability, prices and the total; waiting for the customer to confirm or reject the bill.
 - `accepted`: customer confirmed the total.
 - `delivered`: order handed over; cash / UPI / udhaar recorded.
 - `cancelled` / `expired`: dropped by the customer, the shopkeeper or a timeout.
 
-`orders.pending_questions` stores the clarifying questions the bot is still waiting on for a draft, and `order_items.position` keeps the customer's item order.
+`orders.pending_questions` stores the clarifying questions the bot is still waiting on for a draft, and `order_items.position` keeps the customer's item order. `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced.
 
 Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately.
 
@@ -234,7 +235,8 @@ sarvdukaan/
 │     └─ twilio/                       # Messaging, media download, signature check
 ├─ supabase/
 │  └─ migrations/
-│     └─ 0001_init_schema.sql          # Tables, indexes, RLS enabled
+│     ├─ 0001_init_schema.sql          # Tables, indexes, RLS enabled
+│     └─ 0002_pricing_draft.sql        # Partial shopkeeper pricing reply column
 ├─ evals/                              # Evaluation dataset + metric definitions
 └─ .env.example                        # Environment variable template (no secrets)
 ```
@@ -257,7 +259,7 @@ Prerequisites: Node.js 22+, pnpm 10+.
 
    Never commit `.env` or `.env.local`.
 
-3. Apply the database migration in `supabase/migrations/0001_init_schema.sql` to your Supabase project (SQL editor or Supabase CLI).
+3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql` then `supabase/migrations/0002_pricing_draft.sql` — to your Supabase project (SQL editor or Supabase CLI).
 
 4. Start the development server:
 
@@ -340,9 +342,9 @@ Metrics we record:
 - [x] Clarifying questions for unclear items and quantities
 - [x] Customer item confirmation and shopkeeper new-order notification
 - [x] Duplicate webhook protection (idempotent `MessageSid`)
+- [x] Shopkeeper text pricing and customer confirmation, rejection or cancellation of the full total
 - [ ] Unavailable item → substitute or remove, with re-confirmation
 - [ ] Voice note orders (Saaras v4, codemix mode)
-- [ ] Shopkeeper pricing and customer confirmation of the full total
 - [ ] Mayura translation and transliteration for shopkeeper ↔ customer
 - [ ] Udhaar record with running balance
 - [ ] Photo list orders (Sarvam Vision)
@@ -359,6 +361,7 @@ Metrics we record:
 
 - One shop only (the schema is ready for multiple)
 - Prices are entered by the shopkeeper; there is no product and price catalogue yet
+- Pricing replies are text-only for now; voice notes and photos are handled in later milestones
 - No online payments, maps or delivery fleet
 - The Twilio Sandbox has trial limits: every tester must join it, opt-in expires after 3 days of inactivity, and free-form WhatsApp replies only work inside the 24-hour session window
 - Synchronous Saaras calls are limited to about 30 seconds of audio; longer voice notes need batch STT

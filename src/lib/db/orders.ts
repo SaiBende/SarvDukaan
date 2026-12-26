@@ -1,6 +1,11 @@
 import "server-only";
 
-import type { OrderItemDraft } from "@/lib/orders/schemas";
+import {
+  normalizeOrderPricing,
+  type OrderItemDraft,
+  type OrderPricing,
+} from "@/lib/orders/schemas";
+import { withoutPricingQuestions } from "@/lib/orders/pricing";
 import { ACTIVE_ORDER_STATUSES, assertTransition } from "@/lib/orders/state";
 import type { Order, OrderItem } from "@/lib/orders/types";
 import { dbError, type DbClient } from "./client";
@@ -9,6 +14,18 @@ import type { OrderItemRow, OrderRow } from "./types";
 function toPendingQuestions(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((question): question is string => typeof question === "string");
+}
+
+function toPricingDraft(value: unknown): OrderPricing | null {
+  if (value === null || value === undefined) return null;
+  try {
+    return normalizeOrderPricing(value);
+  } catch (error) {
+    console.warn("[db] ignoring invalid saved pricing draft", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
 }
 
 function toOrderItem(row: OrderItemRow): OrderItem {
@@ -38,6 +55,7 @@ function toOrder(row: OrderRow, itemRows: OrderItemRow[]): Order {
     total: row.total,
     paymentMode: row.payment_mode,
     pendingQuestions: toPendingQuestions(row.pending_questions),
+    pricingDraft: toPricingDraft(row.pricing_draft),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     items,
@@ -97,6 +115,26 @@ export async function findActiveOrder(
     .maybeSingle<OrderRow>();
 
   if (error) throw dbError("Failed to load active order", error);
+  if (!data) return null;
+  return withItems(db, data);
+}
+
+/** Latest order from a shop that is waiting for the shopkeeper to price it. */
+export async function findConfirmedOrderForShop(
+  db: DbClient,
+  shopId: string,
+): Promise<Order | null> {
+  const { data, error } = await db
+    .from("orders")
+    .select("*")
+    .eq("shop_id", shopId)
+    .eq("status", "confirmed")
+    .order("updated_at", { ascending: false })
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle<OrderRow>();
+
+  if (error) throw dbError("Failed to load order awaiting pricing", error);
   if (!data) return null;
   return withItems(db, data);
 }
@@ -244,7 +282,7 @@ export async function replaceDraftOrderItems(
   return toOrder(updatedOrder, insertedItems);
 }
 
-/** Moves a draft to `confirmed` and returns the confirmed order with items. */
+/** Marks a draft as confirmed and clears any old pricing state. */
 export async function confirmDraftOrder(db: DbClient, orderId: string): Promise<Order> {
   const { data: current, error: loadError } = await db
     .from("orders")
@@ -258,7 +296,7 @@ export async function confirmDraftOrder(db: DbClient, orderId: string): Promise<
 
   const { data: updated, error: updateError } = await db
     .from("orders")
-    .update({ status: "confirmed" })
+    .update({ status: "confirmed", pricing_draft: null })
     .eq("id", orderId)
     .eq("status", "draft")
     .select("*")
@@ -267,6 +305,178 @@ export async function confirmDraftOrder(db: DbClient, orderId: string): Promise<
   if (updateError) throw dbError("Failed to confirm order", updateError);
   if (!updated) throw new Error("Order is no longer a draft");
   return withItems(db, updated);
+}
+
+/** Saves a partial shopkeeper pricing reply while the order stays confirmed. */
+export async function savePricingDraft(
+  db: DbClient,
+  orderId: string,
+  pricing: OrderPricing | null,
+): Promise<void> {
+  const { data, error } = await db
+    .from("orders")
+    .update({
+      pricing_draft: pricing ? withoutPricingQuestions(pricing) : null,
+    })
+    .eq("id", orderId)
+    .eq("status", "confirmed")
+    .select("id")
+    .maybeSingle<Pick<OrderRow, "id">>();
+
+  if (error) throw dbError("Failed to save pricing draft", error);
+  if (!data) throw new Error("Order is no longer awaiting pricing");
+}
+
+export interface PriceOrderItemInput {
+  id: string;
+  available: boolean;
+  unitPrice: number | null;
+  note: string | null;
+}
+
+export interface PriceOrderInput {
+  orderId: string;
+  items: readonly PriceOrderItemInput[];
+  deliveryCharge: number;
+  total: number;
+}
+
+/**
+ * Saves item availability/prices and the shopkeeper's total, moving the order
+ * from `confirmed` to `priced`. Item rows are updated before the status change
+ * so a failure leaves the order awaiting pricing and the reply can be retried.
+ */
+export async function priceOrder(
+  db: DbClient,
+  input: PriceOrderInput,
+): Promise<Order> {
+  const { data: current, error: loadError } = await db
+    .from("orders")
+    .select("status")
+    .eq("id", input.orderId)
+    .maybeSingle<Pick<OrderRow, "status">>();
+
+  if (loadError) throw dbError("Failed to load order for pricing", loadError);
+  if (!current) throw new Error("Order not found");
+  assertTransition(current.status, "priced");
+
+  for (const item of input.items) {
+    const { data: updatedItem, error: itemError } = await db
+      .from("order_items")
+      .update({
+        available: item.available,
+        unit_price: item.available ? item.unitPrice : null,
+        note: item.note,
+      })
+      .eq("id", item.id)
+      .eq("order_id", input.orderId)
+      .select("*")
+      .maybeSingle<OrderItemRow>();
+
+    if (itemError) throw dbError("Failed to save order item pricing", itemError);
+    if (!updatedItem) throw new Error("Order item not found while pricing");
+  }
+
+  const { data: updated, error: updateError } = await db
+    .from("orders")
+    .update({
+      status: "priced",
+      delivery_charge: input.deliveryCharge,
+      total: input.total,
+      pending_questions: [],
+      pricing_draft: null,
+    })
+    .eq("id", input.orderId)
+    .eq("status", "confirmed")
+    .select("*")
+    .maybeSingle<OrderRow>();
+
+  if (updateError) throw dbError("Failed to save order pricing", updateError);
+  if (!updated) throw new Error("Order is no longer awaiting pricing");
+  return withItems(db, updated);
+}
+
+/** Customer accepted the bill: priced → accepted. */
+export async function acceptPricedOrder(
+  db: DbClient,
+  orderId: string,
+): Promise<Order> {
+  const { data: current, error: loadError } = await db
+    .from("orders")
+    .select("status")
+    .eq("id", orderId)
+    .maybeSingle<Pick<OrderRow, "status">>();
+
+  if (loadError) throw dbError("Failed to load priced order", loadError);
+  if (!current) throw new Error("Order not found");
+  assertTransition(current.status, "accepted");
+
+  const { data: updated, error: updateError } = await db
+    .from("orders")
+    .update({ status: "accepted" })
+    .eq("id", orderId)
+    .eq("status", "priced")
+    .select("*")
+    .maybeSingle<OrderRow>();
+
+  if (updateError) throw dbError("Failed to accept priced order", updateError);
+  if (!updated) throw new Error("Order is no longer awaiting total confirmation");
+  return withItems(db, updated);
+}
+
+/**
+ * Customer rejected the bill: priced → confirmed so the shopkeeper can
+ * re-enter pricing. Previous item prices/total stay for context.
+ */
+export async function reopenPricedOrder(
+  db: DbClient,
+  orderId: string,
+): Promise<Order> {
+  const { data: current, error: loadError } = await db
+    .from("orders")
+    .select("status")
+    .eq("id", orderId)
+    .maybeSingle<Pick<OrderRow, "status">>();
+
+  if (loadError) throw dbError("Failed to load priced order", loadError);
+  if (!current) throw new Error("Order not found");
+  assertTransition(current.status, "confirmed");
+
+  const { data: updated, error: updateError } = await db
+    .from("orders")
+    .update({ status: "confirmed", pricing_draft: null })
+    .eq("id", orderId)
+    .eq("status", "priced")
+    .select("*")
+    .maybeSingle<OrderRow>();
+
+  if (updateError) throw dbError("Failed to reopen priced order", updateError);
+  if (!updated) throw new Error("Order is no longer awaiting total confirmation");
+  return withItems(db, updated);
+}
+
+/** Customer cancelled while viewing the bill: priced → cancelled. */
+export async function cancelPricedOrder(db: DbClient, orderId: string): Promise<void> {
+  const { data: current, error: loadError } = await db
+    .from("orders")
+    .select("status")
+    .eq("id", orderId)
+    .maybeSingle<Pick<OrderRow, "status">>();
+
+  if (loadError) throw dbError("Failed to load priced order", loadError);
+  if (!current) throw new Error("Order not found");
+  assertTransition(current.status, "cancelled");
+
+  const { data: updated, error: updateError } = await db
+    .from("orders")
+    .update({ status: "cancelled", pricing_draft: null })
+    .eq("id", orderId)
+    .eq("status", "priced")
+    .select("id")
+    .maybeSingle<Pick<OrderRow, "id">>();
+
+  if (updateError) throw dbError("Failed to cancel priced order", updateError);
+  if (!updated) throw new Error("Order is no longer awaiting total confirmation");
 }
 
 /** Moves a draft to `cancelled`, clearing any pending questions. */

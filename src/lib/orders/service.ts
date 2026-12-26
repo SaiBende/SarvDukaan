@@ -1,13 +1,20 @@
 import "server-only";
 
 import {
+  acceptPricedOrder,
   cancelDraftOrder,
+  cancelPricedOrder,
   confirmDraftOrder,
   createDraftOrder,
   ensureCustomer,
   ensureShop,
   findActiveOrder,
+  findConfirmedOrderForShop,
+  findCustomerById,
+  priceOrder,
+  reopenPricedOrder,
   replaceDraftOrderItems,
+  savePricingDraft,
   type DbClient,
 } from "@/lib/db";
 import type { CustomerRow, ShopRow } from "@/lib/db/types";
@@ -18,19 +25,37 @@ import {
   buildErrorMessage,
   buildItemsReply,
   buildMediaUnsupportedReply,
+  buildNoPendingPricingReply,
   buildOrderInProgressReply,
+  buildPricedBillReply,
+  buildPricingIssuesQuestions,
+  buildPricingQuestionsReply,
+  buildShopkeeperMediaUnsupportedReply,
   buildShopkeeperNewOrderMessage,
+  buildShopkeeperOrderCancelledMessage,
+  buildShopkeeperPricingAck,
+  buildShopkeeperPricingPrompt,
+  buildShopkeeperTotalAcceptedMessage,
+  buildShopkeeperTotalRejectedMessage,
+  buildTotalAcceptedReply,
+  buildTotalRejectedReply,
   classifyCustomerIntent,
+  classifyPricingReply,
   deriveMissingDetailQuestions,
   detectReplyLanguage,
   replyLanguageFromStored,
   toStoredLanguage,
   type ReplyLanguage,
 } from "@/lib/orders/conversation";
+import {
+  hasPricingData,
+  mergeOrderPricing,
+  resolveOrderPricing,
+} from "@/lib/orders/pricing";
 import type { OrderDraft } from "@/lib/orders/schemas";
 import type { Order } from "@/lib/orders/types";
 import { normalizeWhatsAppPhone } from "@/lib/phone";
-import { extractOrderItems } from "@/lib/sarvam/llm";
+import { extractOrderItems, extractOrderPricing } from "@/lib/sarvam/llm";
 import { sendWhatsAppMessage } from "@/lib/twilio/client";
 import type { InboundWhatsAppMessage } from "@/lib/twilio/inbound";
 
@@ -41,22 +66,50 @@ interface CustomerContext {
   language: ReplyLanguage;
 }
 
+interface ShopkeeperContext {
+  shop: ShopRow;
+  message: InboundWhatsAppMessage;
+  language: ReplyLanguage;
+}
+
 async function replyToCustomer(customer: CustomerRow, body: string): Promise<void> {
   await sendWhatsAppMessage({ to: customer.phone, body });
+}
+
+async function replyToShopkeeper(shop: ShopRow, body: string): Promise<void> {
+  await sendWhatsAppMessage({ to: shop.phone, body });
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
+function shopReplyLanguage(shop: ShopRow): ReplyLanguage {
+  return replyLanguageFromStored(shop.language);
+}
+
+function customerDisplayName(
+  customer: CustomerRow,
+  message: InboundWhatsAppMessage,
+): string | null {
+  return customer.name ?? message.profileName ?? null;
+}
+
 /**
- * Entry point for one inbound WhatsApp message (Milestone 1: text orders).
+ * Entry point for one inbound WhatsApp message.
  *
  * Customer flow:
- * - no open order -> extract items with Sarvam 105B -> create draft -> reply with
- *   the item list (or clarifying questions)
+ * - no open order -> extract items with Sarvam 105B -> create draft -> reply
+ *   with the item list (or clarifying questions)
  * - open draft -> confirm / cancel / merge a clarification or edit -> reply
  * - confirmed order -> shopkeeper is notified and the customer is acknowledged
+ * - priced order -> customer confirms (accepted), rejects (back to confirmed)
+ *   or cancels the order
+ *
+ * Shopkeeper flow:
+ * - text reply with availability/prices/total for the latest confirmed order
+ *   -> order becomes priced -> itemised bill goes to the customer
+ * - incomplete pricing -> ask follow-up questions and save the partial reply
  *
  * The Twilio webhook has already persisted the event and acknowledged Twilio
  * before this runs asynchronously.
@@ -70,11 +123,17 @@ export async function processInboundWhatsAppMessage(
 
   try {
     const shopkeeperPhone = normalizeWhatsAppPhone(serverEnv.shopkeeperPhone());
+    const detected = detectReplyLanguage(message.body);
 
     if (senderPhone === shopkeeperPhone) {
-      console.info("[orders] shopkeeper message ignored (shopkeeper commands not enabled yet)", {
-        messageSid: message.messageSid,
+      const shop = await ensureShop(db, {
+        phone: shopkeeperPhone,
+        name: serverEnv.shopName(),
+        language: detected ? toStoredLanguage(detected) : null,
       });
+
+      language = detected ?? shopReplyLanguage(shop);
+      await handleShopkeeperMessage(db, { shop, message, language });
       return;
     }
 
@@ -83,7 +142,6 @@ export async function processInboundWhatsAppMessage(
       name: serverEnv.shopName(),
     });
 
-    const detected = detectReplyLanguage(message.body);
     const customer = await ensureCustomer(db, {
       shopId: shop.id,
       phone: senderPhone,
@@ -113,6 +171,146 @@ export async function processInboundWhatsAppMessage(
   }
 }
 
+async function handleShopkeeperMessage(
+  db: DbClient,
+  ctx: ShopkeeperContext,
+): Promise<void> {
+  const { shop, message, language } = ctx;
+  const text = message.body.trim();
+
+  if (message.media.length > 0) {
+    await replyToShopkeeper(shop, buildShopkeeperMediaUnsupportedReply(language));
+    return;
+  }
+
+  const order = await findConfirmedOrderForShop(db, shop.id);
+  if (!order) {
+    await replyToShopkeeper(shop, buildNoPendingPricingReply(language));
+    return;
+  }
+
+  if (!text) {
+    await replyToShopkeeper(shop, buildShopkeeperPricingPrompt(order.items, language));
+    return;
+  }
+
+  await priceConfirmedOrder(db, { shop, order, text, language, message });
+}
+
+async function priceConfirmedOrder(
+  db: DbClient,
+  ctx: ShopkeeperContext & { order: Order; text: string },
+): Promise<void> {
+  const { shop, order, text, language, message } = ctx;
+
+  const extracted = await extractOrderPricing(text, {
+    items: order.items.map((item, position) => ({
+      position,
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+      available: item.available,
+      unitPrice: item.unitPrice,
+    })),
+    previousTotal: order.total,
+    previousPricingDraft: order.pricingDraft,
+  });
+
+  const merged = mergeOrderPricing(order.pricingDraft, extracted);
+  const resolution = resolveOrderPricing(merged, order.items);
+
+  if (!resolution.ok) {
+    const questions = buildPricingIssuesQuestions(
+      resolution.issues,
+      resolution.unclear,
+      language,
+    );
+
+    if (hasPricingData(merged)) {
+      await savePricingDraft(db, order.id, merged);
+    }
+
+    console.info("[orders] pricing reply needs more details", {
+      orderId: order.id,
+      questionCount: questions.length,
+    });
+    await replyToShopkeeper(
+      shop,
+      buildPricingQuestionsReply(questions, language),
+    );
+    return;
+  }
+
+  const customer = await findCustomerById(db, order.customerId);
+  if (!customer) throw new Error("Customer not found for order");
+
+  const priced = await priceOrder(db, {
+    orderId: order.id,
+    items: resolution.pricing.items.map((item) => ({
+      id: item.id,
+      available: item.available,
+      unitPrice: item.unitPrice,
+      note: item.note,
+    })),
+    deliveryCharge: resolution.pricing.deliveryCharge,
+    total: resolution.pricing.total,
+  });
+
+  console.info("[orders] order priced", {
+    orderId: priced.id,
+    total: priced.total,
+    deliveryCharge: priced.deliveryCharge,
+  });
+
+  const bill = buildPricedBillReply({
+    items: resolution.pricing.items,
+    deliveryCharge: resolution.pricing.deliveryCharge,
+    total: resolution.pricing.total,
+    language: replyLanguageFromStored(customer.language),
+  });
+
+  try {
+    await sendWhatsAppMessage({ to: customer.phone, body: bill });
+  } catch (error) {
+    // The customer did not receive the bill. Reopen the order so the
+    // shopkeeper's next pricing reply can try again.
+    console.error("[orders] failed to send bill to customer; reopening order", {
+      orderId: priced.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+    try {
+      await reopenPricedOrder(db, priced.id);
+    } catch (rollbackError) {
+      console.error("[orders] failed to reopen order after bill send failure", {
+        orderId: priced.id,
+        error: errorMessage(rollbackError),
+      });
+    }
+    throw error;
+  }
+
+  try {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperPricingAck({
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        deliveryCharge: priced.deliveryCharge,
+        total: priced.total ?? resolution.pricing.total,
+        language,
+      }),
+    );
+  } catch (error) {
+    // The customer already has the bill; just log a failed shopkeeper ack.
+    console.error("[orders] failed to acknowledge pricing to shopkeeper", {
+      orderId: priced.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
+}
+
 async function handleCustomerMessage(
   db: DbClient,
   ctx: CustomerContext,
@@ -127,13 +325,17 @@ async function handleCustomerMessage(
 
   const activeOrder = await findActiveOrder(db, customer.id);
 
-  if (activeOrder && activeOrder.status !== "draft") {
-    await replyToCustomer(customer, buildOrderInProgressReply(language));
-    return;
-  }
-
   if (activeOrder) {
-    await handleDraftReply(db, ctx, activeOrder, text);
+    if (activeOrder.status === "draft") {
+      await handleDraftReply(db, ctx, activeOrder, text);
+      return;
+    }
+    if (activeOrder.status === "priced") {
+      await handlePricedReply(db, ctx, activeOrder, text);
+      return;
+    }
+
+    await replyToCustomer(customer, buildOrderInProgressReply(language));
     return;
   }
 
@@ -319,9 +521,10 @@ async function confirmDraftAndNotify(
     await sendWhatsAppMessage({
       to: shop.phone,
       body: buildShopkeeperNewOrderMessage({
-        customerName: customer.name ?? message.profileName ?? null,
+        customerName: customerDisplayName(customer, message),
         customerPhone: customer.phone,
         items: confirmed.items,
+        language: shopReplyLanguage(shop),
       }),
     });
   } catch (error) {
@@ -329,6 +532,178 @@ async function confirmDraftAndNotify(
     // example when the shopkeeper has not joined the Twilio Sandbox yet).
     console.error("[orders] failed to notify shopkeeper about confirmed order", {
       orderId: confirmed.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
+
+  if (customerReplyError) throw customerReplyError;
+}
+
+function buildStoredBill(order: Order, language: ReplyLanguage): string {
+  return buildPricedBillReply({
+    items: order.items,
+    deliveryCharge: order.deliveryCharge,
+    total: order.total ?? 0,
+    language,
+  });
+}
+
+async function handlePricedReply(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+  text: string,
+): Promise<void> {
+  const { customer, language } = ctx;
+
+  if (order.total === null) {
+    // Defensive: a priced order should always have a total.
+    await replyToCustomer(customer, buildOrderInProgressReply(language));
+    return;
+  }
+
+  if (!text) {
+    await replyToCustomer(customer, buildStoredBill(order, language));
+    return;
+  }
+
+  const decision = classifyPricingReply(text);
+
+  if (decision === "cancel") {
+    await cancelPricedOrderAndNotify(db, ctx, order);
+    return;
+  }
+  if (decision === "accept") {
+    await acceptPricedOrderAndNotify(db, ctx, order);
+    return;
+  }
+  if (decision === "reject") {
+    await rejectPricedOrderAndNotify(db, ctx, order, text);
+    return;
+  }
+
+  // Unclear reply: show the bill again with the confirm/reject instructions.
+  await replyToCustomer(customer, buildStoredBill(order, language));
+}
+
+async function acceptPricedOrderAndNotify(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+): Promise<void> {
+  const { shop, customer, message, language } = ctx;
+  const accepted = await acceptPricedOrder(db, order.id);
+  const total = accepted.total ?? order.total ?? 0;
+
+  console.info("[orders] priced order accepted by customer", {
+    orderId: accepted.id,
+    total,
+  });
+
+  let customerReplyError: unknown = null;
+  try {
+    await replyToCustomer(customer, buildTotalAcceptedReply(language));
+  } catch (error) {
+    customerReplyError = error;
+  }
+
+  try {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperTotalAcceptedMessage({
+        customerName: customerDisplayName(customer, message),
+        customerPhone: customer.phone,
+        total,
+        language: shopReplyLanguage(shop),
+      }),
+    );
+  } catch (error) {
+    console.error("[orders] failed to notify shopkeeper about accepted total", {
+      orderId: accepted.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
+
+  if (customerReplyError) throw customerReplyError;
+}
+
+async function rejectPricedOrderAndNotify(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+  customerMessage: string,
+): Promise<void> {
+  const { shop, customer, message, language } = ctx;
+  const rejectedTotal = order.total ?? 0;
+  const reopened = await reopenPricedOrder(db, order.id);
+
+  console.info("[orders] customer rejected total; order reopened for pricing", {
+    orderId: reopened.id,
+    rejectedTotal,
+  });
+
+  let customerReplyError: unknown = null;
+  try {
+    await replyToCustomer(customer, buildTotalRejectedReply(language));
+  } catch (error) {
+    customerReplyError = error;
+  }
+
+  try {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperTotalRejectedMessage({
+        customerName: customerDisplayName(customer, message),
+        customerPhone: customer.phone,
+        total: rejectedTotal,
+        customerMessage,
+        language: shopReplyLanguage(shop),
+      }),
+    );
+  } catch (error) {
+    console.error("[orders] failed to notify shopkeeper about rejected total", {
+      orderId: reopened.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
+
+  if (customerReplyError) throw customerReplyError;
+}
+
+async function cancelPricedOrderAndNotify(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+): Promise<void> {
+  const { shop, customer, message, language } = ctx;
+  await cancelPricedOrder(db, order.id);
+
+  console.info("[orders] priced order cancelled by customer", {
+    orderId: order.id,
+  });
+
+  let customerReplyError: unknown = null;
+  try {
+    await replyToCustomer(customer, buildCancelledReply(language));
+  } catch (error) {
+    customerReplyError = error;
+  }
+
+  try {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperOrderCancelledMessage({
+        customerName: customerDisplayName(customer, message),
+        customerPhone: customer.phone,
+        language: shopReplyLanguage(shop),
+      }),
+    );
+  } catch (error) {
+    console.error("[orders] failed to notify shopkeeper about cancelled order", {
+      orderId: order.id,
       messageSid: message.messageSid,
       error: errorMessage(error),
     });

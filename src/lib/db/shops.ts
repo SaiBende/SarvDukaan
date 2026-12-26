@@ -7,6 +7,8 @@ export interface EnsureShopInput {
   /** Normalised shopkeeper WhatsApp phone (E.164). */
   phone: string;
   name: string;
+  /** Language detected from a shopkeeper message; null leaves it unchanged. */
+  language?: string | null;
 }
 
 /**
@@ -21,11 +23,30 @@ export async function ensureShop(db: DbClient, input: EnsureShopInput): Promise<
     .maybeSingle<ShopRow>();
 
   if (selectError) throw dbError("Failed to look up shop", selectError);
-  if (existing) return existing;
+
+  if (existing) {
+    if (!input.language || existing.language === input.language) return existing;
+
+    const { data: updated, error: updateError } = await db
+      .from("shops")
+      .update({ language: input.language })
+      .eq("id", existing.id)
+      .select("*")
+      .single<ShopRow>();
+
+    if (updateError || !updated) {
+      throw dbError("Failed to update shop language", updateError);
+    }
+    return updated;
+  }
 
   const { data: created, error: insertError } = await db
     .from("shops")
-    .insert({ phone: input.phone, name: input.name })
+    .insert({
+      phone: input.phone,
+      name: input.name,
+      ...(input.language ? { language: input.language } : {}),
+    })
     .select("*")
     .single<ShopRow>();
 

@@ -1,3 +1,5 @@
+import type { OrderPricing } from "./schemas";
+
 export const ORDER_STATUSES = [
   "draft",
   "confirmed",
@@ -39,6 +41,8 @@ export interface Order {
   paymentMode: PaymentMode | null;
   /** Clarifying questions the bot is still waiting on for this draft. */
   pendingQuestions: string[];
+  /** Partial shopkeeper pricing reply saved while waiting for missing details. */
+  pricingDraft: OrderPricing | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItem[];

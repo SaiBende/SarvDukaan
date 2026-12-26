@@ -3,7 +3,9 @@ import { ORDER_STATUSES, type OrderStatus } from "./types";
 const ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   draft: ["confirmed", "cancelled", "expired"],
   confirmed: ["priced", "cancelled", "expired"],
-  priced: ["accepted", "cancelled", "expired"],
+  // A priced order can go back to `confirmed` when the customer rejects the
+  // total and the shopkeeper needs to re-enter pricing.
+  priced: ["accepted", "confirmed", "cancelled", "expired"],
   accepted: ["delivered", "cancelled"],
   delivered: [],
   cancelled: [],

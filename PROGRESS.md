@@ -15,8 +15,9 @@ Quick snapshot of what exists, what is live, and what comes next. For the full p
 | Landing page, brand & SEO | ✅ Complete |
 | Custom domain & deployment | ✅ Live |
 | Backend scaffold (webhook, SDK wrappers, schema) | ✅ Complete |
-| Milestone 1 — WhatsApp text orders | ✅ Implemented locally; ⏳ not committed, deployed or live-tested |
-| Voice/photo orders, pricing & khata chat flow | ⏳ Next up |
+| Milestone 1 — WhatsApp text orders | ✅ Implemented, committed and pushed (`5bf6f53`); ⏳ live WhatsApp testing blocked on migrations + env keys |
+| Milestone 2 — shopkeeper pricing & total confirmation | ✅ Implemented locally; ⏳ uncommitted; live testing blocked on migrations + env keys |
+| Voice/photo orders, Mayura/Bulbul replies, khata persistence, Samvaad | ⏳ Next up |
 | Evaluations runner | ⏳ Dataset starters + README exist; runner not built |
 | Demo video | ⏳ Pending |
 
@@ -94,28 +95,31 @@ All components are server components (no client-side JS added), responsive at 39
 - **Sarvam AI wrappers** (`src/lib/sarvam/`):
   - `client.ts` — `SarvamAIClient` factory and model constants
   - `stt.ts` — Saaras v4 transcription (`mode: "codemix"`, auto language detection)
-  - `llm.ts` — Sarvam 105B (`sarvam-105b-conversations`) strict JSON extraction (`extractOrderItems`) + tool-capable chat completion
+  - `llm.ts` — Sarvam 105B (`sarvam-105b-conversations`) strict JSON extraction (`extractOrderItems`, `extractOrderPricing`) + tool-capable chat completion
   - `translate.ts` — Mayura translate, transliterate, language identification
   - `tts.ts` — Bulbul v4 Flash synthesis (OGG/Opus, 24 kHz)
   - `vision.ts` — Sarvam Vision / Document AI parse
 - **Twilio helpers** (`src/lib/twilio/`): WhatsApp sender, media download with Basic auth, inbound payload parser, signature verification.
 - **Supabase helpers** (`src/lib/supabase/`): server admin client + browser client.
 - **Order domain helpers** (`src/lib/orders/`):
-  - Order statuses and transitions: `draft → confirmed → priced → accepted → delivered` (plus `cancelled` / `expired`); `ACTIVE_ORDER_STATUSES` covers all non-terminal states.
+  - Order statuses and transitions: `draft → confirmed → priced → accepted → delivered` (plus `cancelled` / `expired`); a priced order rejected by the customer returns `priced → confirmed` for re-pricing; `ACTIVE_ORDER_STATUSES` covers all non-terminal states.
   - Payment modes: `cash`, `upi`, `udhaar`
   - Khata balance helper (sum of `udhaar` entries minus `payment` entries)
-  - Zod draft schemas + model-output normalisation (`schemas.ts`): trims text, lowercases units, rounds quantities to 2 decimals, dedupes questions, `OrderDraftFormatError`
-  - Multilingual reply templates (Hinglish, Hindi, Marathi, English), language detection and intent classification (`conversation.ts`)
+  - Zod draft + pricing schemas and model-output normalisation (`schemas.ts`): trims text, lowercases units, rounds quantities and money, dedupes questions, `OrderDraftFormatError`, `OrderPricingFormatError`
+  - Pricing merge/resolution helpers (`pricing.ts`): merge partial pricing replies, require shopkeeper-stated total, infer unstated delivery charge from total − item subtotal, validate arithmetic and surface targeted questions
+  - Multilingual reply templates (Hinglish, Hindi, Marathi, English), language detection, draft/pricing intent classification and bill/notification formatting (`conversation.ts`)
   - Order orchestration service (`service.ts`)
-- **Database schema** (`supabase/migrations/0001_init_schema.sql`): `shops`, `customers`, `orders` (with `pending_questions jsonb` array check), `order_items` (with `position`), `khata_entries`, `webhook_events` (unique `message_sid`); index `order_items (order_id, position)`; RLS enabled with no public policies.
+- **Database migrations** (`supabase/migrations/`):
+  - `0001_init_schema.sql`: `shops`, `customers`, `orders` (with `pending_questions jsonb` array check), `order_items` (with `position`), `khata_entries`, `webhook_events` (unique `message_sid`); index `order_items (order_id, position)`; RLS enabled with no public policies.
+  - `0002_pricing_draft.sql`: nullable `orders.pricing_draft jsonb` (object-type check) for partial shopkeeper pricing replies. **Neither migration is applied yet.**
 - **Starter evaluation set** (`evals/`): `README.md` with metric definitions and `orders.sample.jsonl` with sample cases.
 
-### 6. Milestone 1 — text orders on WhatsApp (implemented locally, not yet live-tested)
+### 6. Milestone 1 — text orders on WhatsApp (committed `5bf6f53`, not yet live-tested)
 
 - **Webhook pipeline** (`src/app/api/webhooks/twilio/route.ts`): signature verification → parse → `recordWebhookEvent` → empty TwiML `200` → `after()` runs `processInboundWhatsAppMessage` then marks `processed_at`. Duplicate `MessageSid` is a no-op; async failures are logged and leave `processed_at` null. `maxDuration = 60`.
 - **Repositories** (`src/lib/db/`): `client.ts` (typed `DbClient`, `23505` helper), `types.ts` (row shapes), `webhook-events.ts`, `shops.ts` (race-safe ensure by shopkeeper phone), `customers.ts` (ensure by shop + phone; backfills name and language preference), `orders.ts` (`findActiveOrder`, `createDraftOrder` with cleanup on item-insert failure, `replaceDraftOrderItems` insert-new → update-order → delete-old with compensating cleanups, `confirmDraftOrder`, `cancelDraftOrder`).
 - **Customer order flow** (`src/lib/orders/service.ts`):
-  - Normalises WhatsApp phones (`src/lib/phone.ts`); shopkeeper messages are logged and ignored in M1.
+  - Normalises WhatsApp phones (`src/lib/phone.ts`); in M1 shopkeeper messages were logged and ignored (superseded by M2 pricing flow below).
   - Ensures shop (`SHOPKEEPER_PHONE`; optional `SHOP_NAME`, default `SarvDukaan Kirana`) and customer.
   - New text order → `extractOrderItems` (Sarvam 105B, strict JSON schema) → creates `draft` + `pending_questions` → replies with item list + confirm prompt, or clarifying questions. If the model does not return a question for a missing quantity/unit, `deriveMissingDetailQuestions` fills in fallback questions.
   - Draft reply: `confirm` only when items are non-empty, all quantities/units are present, and no pending questions remain; otherwise re-asks pending/derived questions without an LLM call. `cancel` moves the draft to `cancelled`. Anything else is re-extracted with the previous items + open questions as context, replaces the draft items, and replies with questions or the merged list.
@@ -128,19 +132,39 @@ All components are server components (no client-side JS added), responsive at 39
 - **Docs**: README and this file updated for Milestone 1.
 - **Verification** (26 Dec 2026): `pnpm typecheck`, `pnpm lint`, `pnpm build` pass; pure helper assertions (phone, intent classification, language detection, reply formatting, schema/parsing) 79 pass; mocked-DB/Twilio service scenarios 17 pass (clear order, unclear → re-ask → clarification → confirm, editing/cancel, empty extraction, media, errors, languages, notification failure independence). Live WhatsApp E2E is blocked until Supabase migration is applied and Sarvam/Twilio keys are added.
 
-### 7. Documentation
+### 7. Milestone 2 — shopkeeper pricing & total confirmation (implemented locally, uncommitted, not live-tested)
+
+- **Scope**: text-only pricing. The shopkeeper replies by text for the latest `confirmed` order; the customer receives an itemised bill in their stored language and can accept it, reject it (reopening pricing) or cancel the order.
+- **State and types** (`state.ts`, `types.ts`, `db/types.ts`, `db/orders.ts`): new `priced` transition `confirmed → priced`; `priced → accepted | confirmed | cancelled | expired`; `Order.pricingDraft`; nullable `orders.pricing_draft` row field and mapping (invalid saved JSON is ignored with a warning rather than failing the order load).
+- **Migration** (`supabase/migrations/0002_pricing_draft.sql`): adds nullable `orders.pricing_draft jsonb` with an object-type check. **Unapplied.**
+- **Pricing schema and resolver** (`schemas.ts`, `pricing.ts`):
+  - `OrderPricing { items[{ position, available, unitPrice, note }], deliveryCharge, total, unclear }` with Zod validation, normalisation, money rounding to 2 decimals and `OrderPricingFormatError`; item prices are per ordered unit.
+  - `mergeOrderPricing` combines a new extraction with a saved partial reply (new non-null values win, old values fill gaps, stale qualifiers drop when availability flips).
+  - `resolveOrderPricing` requires availability for every item and a shopkeeper-stated total; asks targeted questions for missing availability or total; unavailable items are excluded from the subtotal with price cleared; an unstated delivery charge is derived as `total − item subtotal`; stated prices + delivery must match total within ₹0.01 or the shopkeeper is asked for the correct total; previous per-unit prices are kept when a re-pricing reply only changes the total.
+- **Repositories** (`src/lib/db/`): `findCustomerById`; `ensureShop` optionally persists detected shopkeeper language; `findConfirmedOrderForShop` (latest confirmed by `updated_at`); `savePricingDraft`; `priceOrder` (updates item availability/prices/notes, then moves order `confirmed → priced` with delivery/total and clears draft/pending questions); `acceptPricedOrder`; `reopenPricedOrder` (`priced → confirmed`, clears draft); `cancelPricedOrder`.
+- **Sarvam 105B pricing extraction** (`llm.ts`): `extractOrderPricing(text, { items, previousTotal, previousPricingDraft })` using a strict JSON schema; instructions cover Hindi/Marathi/English/Hinglish, Devanagari, word numbers, per-unit conversion, carrying forward values, and never computing or inventing a total. Malformed output is retried once; API/network errors propagate immediately.
+- **Conversation and notifications** (`conversation.ts`): `classifyPricingReply` (`cancel | accept | reject | other`) with strict accept vocabulary (confirm tokens plus total/bill/sahi/theek/accept/…) and narrow reject vocabulary (nahi/galat/wrong/zyada/number phrases); pricing replies/acks are language-neutral. Added `formatMoney`, `buildPricedBillReply` (itemised lines with quantity, per-unit price, line total; unavailable labels; subtotal when computable, delivery only when >0, total; confirm/reject prompt), `buildPricingIssuesQuestions` / `buildPricingQuestionsReply`, `buildShopkeeperPricingPrompt`, `buildShopkeeperPricingAck`, `buildShopkeeperTotalAcceptedMessage`, `buildShopkeeperTotalRejectedMessage`, `buildShopkeeperOrderCancelledMessage`, `buildTotalAcceptedReply`, `buildTotalRejectedReply`, `buildNoPendingPricingReply`, `buildShopkeeperMediaUnsupportedReply`. `buildShopkeeperNewOrderMessage` now localises to shop language and asks for availability + total.
+- **Service flow** (`service.ts`):
+  - Shopkeeper text → latest confirmed order; no pending order → no-pending reply; media → text-only reply; blank text → pricing prompt (all without calling 105B where applicable).
+  - Pricing reply: extract → merge partial draft → resolve. Incomplete or inconsistent → save partial draft when it has data and ask targeted questions in the shopkeeper's language. Complete → `priceOrder` → send itemised bill in the customer's stored language → acknowledge shopkeeper in the shop language. If the customer bill fails to send, reopen `priced → confirmed` best-effort and surface the error; if the shopkeeper ack fails, log only.
+  - Customer `priced` reply: accept → `accepted` + notify both sides; reject → `priced → confirmed`, customer is told a new total is coming and shopkeeper is notified with the rejected total and customer message; cancel → `cancelled` + notify both sides; empty/other → re-show the stored bill without an LLM call; media → text-only reply. Notification failures stay independent; a failed customer reply still notifies the shopkeeper before rethrowing.
+  - Language: detected shopkeeper text updates the shop's stored preference; the bill uses the customer's stored language; short confirm/reject/cancel acknowledgements do not flip stored preferences.
+- **Verification** (26 Dec 2026, local): `pnpm typecheck` pass; `pnpm lint` 0 errors / 4 pre-existing warnings; `pnpm build` pass; **64 pure assertions** (pricing schema/merge/resolve, pricing classification, wording and localisation, state transitions) and **26 mocked-DB/Twilio service scenarios** (full flow, unavailable item + inferred delivery, rejection → reprice → accept, partial draft follow-up, targeted availability question, arithmetic mismatch correction, extraction error, media/no pending, unclear bill replay, priced-order cancel, ack/bill/notification failure independence, language preferences, plus M1 draft regressions).
+- **Not yet done**: commit/push/deploy (permission not requested yet) and live WhatsApp E2E (blocked on applying both migrations and adding Sarvam/Twilio env keys).
+
+### 8. Documentation
 
 - `README.md`: problem statement, solution, differences, how it works, edge cases, Sarvam model usage, tech stack, Mermaid architecture and order-flow diagrams, data model, environment variables, project structure, getting started, deployment, privacy, testing and evaluation plan, roadmap, limitations.
 - `PROGRESS.md` (this file): current status snapshot and working context.
 
 ## What is not built yet
 
-The public site, scaffold and Milestone 1 text-order flow (locally) are in place. The README roadmap is the source of truth; highest-level gaps:
+The public site, scaffold, Milestone 1 text-order flow and Milestone 2 pricing/total flow (locally) are in place. The README roadmap is the source of truth; highest-level gaps:
 
-1. **Milestone 1 live verification and deploy** — changes are uncommitted; Supabase migration not applied; Sarvam/Twilio keys not in `.env` yet; Vercel not updated with M1 env/code.
-2. **Shopkeeper-side conversation, pricing and order state machine** — M1 ignores inbound shopkeeper messages. Availability/pricing replies, substitutions, full total confirmation, delivery and payment mode recording are not implemented.
-3. **Voice note orders and voice replies** — Saaras STT, Bulbul TTS, WhatsApp OGG/Opus voice bubbles and Mayura translation/transliteration are not wired into the pipeline yet.
-4. **Photo orders** — wiring Sarvam Vision to extract handwritten lists and confirm them (media currently gets a text-only reply).
+1. **Live end-to-end verification and deploy** — M2 changes are uncommitted; migrations `0001_init_schema.sql` and `0002_pricing_draft.sql` are unapplied; Sarvam/Twilio keys are not in local `.env` yet. Milestone 1 is pushed (`5bf6f53`) and Vercel redeploys from `main`; confirm production env vars once keys are added, then deploy M2 after permission.
+2. **Voice note orders and voice replies** — Saaras STT, Bulbul TTS and Mayura translation/transliteration are not wired into the pipeline yet; media messages currently receive text-only replies, including pricing replies.
+3. **Photo orders** — wiring Sarvam Vision to extract handwritten lists and confirm them (media currently gets a text-only reply).
+4. **Structured substitutions and order completion** — M2 marks unavailable items on the bill and excludes them from the total, but an old → new substitute proposal flow is not built; delivery/payment-mode recording (cash, UPI, udhaar) also remains to be wired.
 5. **Udhaar/khata persistence and queries** — schema and balance helper exist; DB operations and voice reminders are not wired.
 6. **Samvaad voice call fallback** (stretch) — not started.
 7. **Evaluation harness** — dataset starters and plan exist; runner and recorded metrics not built.
@@ -167,7 +191,7 @@ All names are documented in `.env.example`. Never commit real values.
 Set these in the Vercel project settings for production; keep local values in `.env` / `.env.local`.
 
 - Local `.env` currently contains only Supabase variables. Sarvam and Twilio keys are intentionally added last to preserve credits.
-- The Supabase tables do **not** exist yet (REST table checks returned `404 PGRST205`); apply `supabase/migrations/0001_init_schema.sql` before live testing.
+- The Supabase tables do **not** exist yet (REST table checks returned `404 PGRST205`, and even the M1 migration is unapplied); apply `supabase/migrations/0001_init_schema.sql` followed by `supabase/migrations/0002_pricing_draft.sql` before live testing. `0002` adds `orders.pricing_draft`; without it pricing replies that need follow-ups will fail when saving the draft and `priceOrder` will fail when clearing/writing pricing state.
 
 ## Commands and checks
 
@@ -180,14 +204,14 @@ pnpm build        # production build (cacheComponents enabled)
 pnpm start        # serve production build
 ```
 
-Last verified 26 Dec 2026 (Milestone 1 code, before commit/push):
+Last verified 26 Dec 2026 (Milestone 2 code, local):
 
 - `pnpm typecheck` — passed.
 - `pnpm lint` — 0 errors; 4 warnings in `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` (untracked tooling file, not part of the app, pre-existing baseline).
 - `pnpm build` — passed; routes generated: `/`, `/_not-found`, `/api/health`, `/api/webhooks/twilio`, `/apple-icon.png`, `/icon.svg`, `/manifest.webmanifest`, `/opengraph-image.png`, `/robots.txt`, `/sitemap.xml`.
-- Pure helper checks (temp Node script, no DB/network): **79 assertions passed** — phone normalisation, intent classification (confirm/cancel/continue incl. phrase edge cases), language detection + neutral acknowledgements, reply formatting, fallback/derived questions, JSON schema normalisation/validation.
-- Mocked-DB/Twilio service scenarios (temp Node harness with module loader): **17 scenarios passed** — clear order, unclear → re-ask → clarification → confirm + shopkeeper notification, derived fallback question, greeting/no items, cancel + new order, media unsupported, empty text, shopkeeper ignored, extraction error reply, Hinglish/Hindi/Marathi/English replies, draft edit merge, notification failure independence, empty draft update re-show/re-ask, Hinglish confirm keeps language preference.
-- Live webhook/E2E not yet tested: requires applied Supabase migration + Sarvam/Twilio env keys.
+- Pure helper checks (temp Node script, no DB/network): **79 M1 assertions + 64 M2 assertions passed** — phone normalisation, intent classification (confirm/cancel/continue and pricing accept/reject/cancel phrases), language detection + neutral acknowledgements, reply formatting/localisation, fallback/derived questions, draft JSON schema normalisation/validation, pricing schema validation, partial-draft merging, price/total arithmetic resolution and state transitions.
+- Mocked-DB/Twilio service scenarios (temp Node harness with module loader): **26 scenarios passed** — M2 full flow (draft → confirmed → priced bill → accepted), unavailable item + derived delivery, total rejection → shopkeeper reprice → acceptance, partial pricing draft follow-up, targeted missing-availability question, arithmetic mismatch correction, pricing extraction error reply, shopkeeper media/no-pending/blank prompt, unclear/empty bill replay, priced-order cancel, pricing ack/bill/notification failure independence, customer/shopkeeper language preferences, plus M1 draft regressions (clarification loop, fallback question, greeting/media/empty, draft edit/cancel/fresh order, language replies, notification independence).
+- Live webhook/E2E not yet tested: requires applied Supabase migrations (`0001` + `0002`) + Sarvam/Twilio env keys.
 - Earlier live checks (before M1, deploy `b55dcfa`): `/api/health` `200`, invalid Twilio signature `401`, site endpoints live on `https://sarvdukaan.saibende.in`.
 
 ## Working conventions and gotchas
@@ -200,7 +224,8 @@ Last verified 26 Dec 2026 (Milestone 1 code, before commit/push):
   - File-based metadata (`opengraph-image.png`, `icon.svg`, etc.) supplies images automatically; leave `openGraph.images` / `twitter.images` unset in layout metadata so they inherit.
   - The webhook uses `after()` from `next/server` (after the empty TwiML response) for slow processing; `export const maxDuration = 60` gives the LLM reply time to finish. Call `after()` before returning.
 - **Database writes use the server-only Supabase admin client** (`createSupabaseAdminClient` via `SUPABASE_SECRET_KEY`), never a browser client. PostgREST has no multi-statement transaction, so draft item replacement uses insert-new → update-order → delete-old with compensating cleanups; keep that pattern when adding writes.
-- **Do not apply/re-run the migration blindly once applied**; `0001_init_schema.sql` is still unapplied as of 26 Dec 2026.
+- **Do not apply/re-run a migration blindly once applied**; as of 26 Dec 2026 both `0001_init_schema.sql` and `0002_pricing_draft.sql` are still unapplied. New schema changes go in a new migration.
+- **Pricing invariants (Milestone 2)**: the shopkeeper must state the final total — the model never computes or invents it. Item prices are per ordered unit; unavailable items are excluded from the subtotal; an unstated delivery charge is derived deterministically as `total − subtotal`; arithmetic mismatches block the bill and ask the shopkeeper. Partial replies live in `orders.pricing_draft` and are cleared on pricing/reopen/cancel. Pricing is text-only for now.
 - **Windows / PowerShell** is the development shell. Git may warn about LF → CRLF conversion; harmless. pnpm writes progress to stderr.
 - **`AGENTS.md`** at the repo root is generated by `next dev` and is intentionally left untracked; do not include it in commits.
 - **Visual assets** are hand-coded SVG plus raster icons/share card rendered with headless Chrome from those SVGs. External AI image generation was unavailable (empty API balance), so do not rely on it without checking; keep adding vector art where possible.
@@ -230,11 +255,13 @@ src/
    ├─ phone.ts                           WhatsApp phone normalisation
    ├─ site.ts                            SITE_URL / metadata constants
    ├─ db/                                client, types, shops, customers, orders, webhook-events
-   ├─ orders/                            types, state, khata, schemas, conversation, service
+   ├─ orders/                            types, state, khata, schemas, pricing,
+   │                                     conversation, service
    ├─ sarvam/                            client, stt, llm, translate, tts, vision
    ├─ supabase/                          admin + browser clients
    └─ twilio/                            client, media download, inbound parser, verify
 supabase/migrations/0001_init_schema.sql
+supabase/migrations/0002_pricing_draft.sql
 evals/                                   README + sample cases
 ```
 
@@ -245,13 +272,16 @@ evals/                                   README + sample cases
 | `1fff9f8` | Initial commit: project README and gitignore |
 | `ace6581` | chore: scaffold Next.js app with Sarvam AI, Twilio webhook and database schema |
 | `b55dcfa` | feat: redesign landing page and configure sarvdukaan.saibende.in metadata |
+| `5bf6f53` | feat: WhatsApp text order pipeline (Milestone 1) — committed and pushed to `origin/main` |
 
-Milestone 1 changes (incl. README/PROGRESS updates, `src/lib/db/`, `src/lib/orders/service.ts`, `conversation.ts`, `phone.ts`) are **uncommitted** in the working tree as of 26 Dec 2026. Ask before committing/pushing/deploying.
+Milestone 2 changes (shopkeeper pricing flow, pricing schema/resolver, migration `0002_pricing_draft.sql`, README/PROGRESS updates) are **uncommitted** in the working tree as of 26 Dec 2026. Ask before committing/pushing/deploying.
 
 ## How to resume
 
 1. Read `README.md` (product, architecture, data model, roadmap) and this file.
-2. **Before live testing**: apply the full `supabase/migrations/0001_init_schema.sql` in Supabase SQL editor/CLI (tables didn't exist before; includes `pending_questions` + `position`). Then add `SARVAM_API_KEY`, Twilio credentials (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`), `SHOPKEEPER_PHONE` (and optional `SHOP_NAME`) to `.env` — keep `.env` ignored. Join the Twilio Sandbox as the shopkeeper phone so notifications can be delivered.
-3. Run `pnpm typecheck`, `pnpm lint`, `pnpm build`; then `pnpm dev` and expose via HTTPS tunnel (or test on Vercel after deploy). Set Twilio Sandbox inbound URL to `https://<host>/api/webhooks/twilio`. Test: "Bhaiya, dedh kilo atta aur ek Parle-G" → item list → reply "haan" → customer confirmation + shopkeeper message; test unclear "2 atta" → question → "2 kilo" → list → confirm; test edit/cancel; test duplicate MessageSid (should stay one order).
-4. Review `git status`/`git diff` and commit + push Milestone 1 after permission; set env vars in Vercel for production.
-5. Next implementation focus: shopkeeper side (pricing/availability/total confirmation), then voice/photo orchestration (Saaras/Vision → 105B), Mayura/Bulbul replies, khata persistence/reminders and evals.
+2. **Before live testing**: apply `supabase/migrations/0001_init_schema.sql` then `supabase/migrations/0002_pricing_draft.sql` in the Supabase SQL editor/CLI (tables didn't exist before; `0001` includes `pending_questions` + `position`, `0002` adds `orders.pricing_draft`). Then add `SARVAM_API_KEY`, Twilio credentials (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`), `SHOPKEEPER_PHONE` (and optional `SHOP_NAME`) to `.env` — keep `.env` ignored. Join the Twilio Sandbox as the shopkeeper phone so notifications can be delivered.
+3. Run `pnpm typecheck`, `pnpm lint`, `pnpm build`; then `pnpm dev` and expose via HTTPS tunnel (or test on Vercel after deploy). Set the Twilio Sandbox inbound URL to `https://<host>/api/webhooks/twilio`.
+   - M1 path: "Bhaiya, dedh kilo atta aur ek Parle-G" → item list → reply "haan" → customer confirmation + shopkeeper new-order message; test unclear "2 atta" → question → "2 kilo" → list → confirm; test edit/cancel; test duplicate `MessageSid` (still one order).
+   - M2 path: shopkeeper replies by text with availability/prices/delivery/total for the latest confirmed order → customer gets an itemised bill → customer replies "haan" (accepted) or "total galat hai" (back to shopkeeper for repricing) or "cancel". Also test partial pricing follow-up, unavailable item, arithmetic mismatch and reprice.
+4. Review `git status`/`git diff` and request permission before committing/pushing Milestone 2; set the same env vars (including `SHOP_NAME`) in Vercel for production.
+5. Next implementation focus: voice/photo orchestration (Saaras/Vision → 105B), Mayura/Bulbul replies, khata persistence/reminders, structured substitutions/payment recording, evals and demo video.

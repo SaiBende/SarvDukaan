@@ -31,6 +31,8 @@ export interface OrderRow {
   total: number | null;
   payment_mode: PaymentMode | null;
   pending_questions: string[];
+  /** Saved partial shopkeeper pricing reply (migration 0002). */
+  pricing_draft?: unknown;
   created_at: string;
   updated_at: string;
 }

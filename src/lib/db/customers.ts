@@ -91,3 +91,17 @@ export async function ensureCustomer(
 
   throw dbError("Failed to create customer", insertError);
 }
+
+export async function findCustomerById(
+  db: DbClient,
+  customerId: string,
+): Promise<CustomerRow | null> {
+  const { data, error } = await db
+    .from("customers")
+    .select("*")
+    .eq("id", customerId)
+    .maybeSingle<CustomerRow>();
+
+  if (error) throw dbError("Failed to load customer", error);
+  return data;
+}
