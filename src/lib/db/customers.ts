@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { PaymentMode } from "@/lib/orders/types";
 import { dbError, isUniqueViolation, type DbClient } from "./client";
 import type { CustomerRow } from "./types";
 
@@ -103,5 +104,39 @@ export async function findCustomerById(
     .maybeSingle<CustomerRow>();
 
   if (error) throw dbError("Failed to load customer", error);
+  return data;
+}
+
+export interface CustomerCheckoutDefaultsInput {
+  address?: string | null;
+  preferredPaymentMode?: PaymentMode | null;
+}
+
+/**
+ * Saves a customer's latest delivery address and/or payment preference so
+ * repeat orders can be confirmed without asking again. Null values are ignored.
+ */
+export async function updateCustomerCheckoutDefaults(
+  db: DbClient,
+  customerId: string,
+  input: CustomerCheckoutDefaultsInput,
+): Promise<CustomerRow | null> {
+  const updates: Record<string, unknown> = {};
+
+  const address = input.address?.trim();
+  if (address) updates.address = address;
+  if (input.preferredPaymentMode) {
+    updates.preferred_payment_mode = input.preferredPaymentMode;
+  }
+  if (Object.keys(updates).length === 0) return null;
+
+  const { data, error } = await db
+    .from("customers")
+    .update(updates)
+    .eq("id", customerId)
+    .select("*")
+    .maybeSingle<CustomerRow>();
+
+  if (error) throw dbError("Failed to save customer checkout details", error);
   return data;
 }

@@ -54,6 +54,8 @@ function toOrder(row: OrderRow, itemRows: OrderItemRow[]): Order {
     deliveryCharge: row.delivery_charge,
     total: row.total,
     paymentMode: row.payment_mode,
+    deliveryAddress: row.delivery_address ?? null,
+    deliveryTime: row.delivery_time ?? null,
     pendingQuestions: toPendingQuestions(row.pending_questions),
     pricingDraft: toPricingDraft(row.pricing_draft),
     createdAt: row.created_at,
@@ -100,6 +102,92 @@ function logCleanupFailure(context: string, error: { message: string } | null) {
   }
 }
 
+/** Drafts with no activity for this long are expired and a fresh order starts. */
+export const DRAFT_EXPIRY_MINUTES = 60;
+/** Confirmed orders nobody priced, and priced bills nobody answered, expire after this. */
+export const UNPRICED_EXPIRY_HOURS = 24;
+
+function cutoffIso(msAgo: number): string {
+  return new Date(Date.now() - msAgo).toISOString();
+}
+
+async function expireOrders(
+  db: DbClient,
+  options: {
+    statuses: readonly string[];
+    cutoff: string;
+    customerId?: string;
+    shopId?: string;
+  },
+): Promise<string[]> {
+  let query = db
+    .from("orders")
+    .update({
+      status: "expired",
+      pending_questions: [],
+      pricing_draft: null,
+    })
+    .in("status", options.statuses)
+    .lt("updated_at", options.cutoff);
+
+  if (options.customerId) query = query.eq("customer_id", options.customerId);
+  if (options.shopId) query = query.eq("shop_id", options.shopId);
+
+  const { data, error } = await query
+    .select("id")
+    .overrideTypes<Array<Pick<OrderRow, "id">>, { merge: false }>();
+
+  if (error) throw dbError("Failed to expire stale orders", error);
+  return (data ?? []).map((row) => row.id);
+}
+
+/**
+ * Expires stale drafts and unanswered confirmed/priced orders for a customer.
+ * Called before reading the active order so abandoned drafts never hijack a
+ * later order and old unpriced orders cannot be priced by surprise.
+ */
+export async function expireStaleOrdersForCustomer(
+  db: DbClient,
+  customerId: string,
+): Promise<void> {
+  const expiredDraftIds = await expireOrders(db, {
+    statuses: ["draft"],
+    cutoff: cutoffIso(DRAFT_EXPIRY_MINUTES * 60 * 1000),
+    customerId,
+  });
+  const expiredPricingIds = await expireOrders(db, {
+    statuses: ["confirmed", "priced"],
+    cutoff: cutoffIso(UNPRICED_EXPIRY_HOURS * 60 * 60 * 1000),
+    customerId,
+  });
+
+  if (expiredDraftIds.length > 0 || expiredPricingIds.length > 0) {
+    console.info("[db] expired stale orders", {
+      customerId,
+      draftCount: expiredDraftIds.length,
+      pricingCount: expiredPricingIds.length,
+    });
+  }
+}
+
+/** Expires confirmed/priced orders that have been waiting for over a day. */
+export async function expireStaleOrdersForShop(
+  db: DbClient,
+  shopId: string,
+): Promise<void> {
+  const expiredIds = await expireOrders(db, {
+    statuses: ["confirmed", "priced"],
+    cutoff: cutoffIso(UNPRICED_EXPIRY_HOURS * 60 * 60 * 1000),
+    shopId,
+  });
+  if (expiredIds.length > 0) {
+    console.info("[db] expired stale shop orders", {
+      shopId,
+      count: expiredIds.length,
+    });
+  }
+}
+
 /** Latest in-progress order (draft, confirmed, priced or accepted) for a customer. */
 export async function findActiveOrder(
   db: DbClient,
@@ -119,24 +207,132 @@ export async function findActiveOrder(
   return withItems(db, data);
 }
 
-/** Latest order from a shop that is waiting for the shopkeeper to price it. */
-export async function findConfirmedOrderForShop(
+/**
+ * Confirmed orders waiting for the shopkeeper, oldest first (FIFO). The
+ * shopkeeper can target a specific order with its short `#ref`.
+ */
+export async function findConfirmedOrdersForShop(
   db: DbClient,
   shopId: string,
-): Promise<Order | null> {
+): Promise<Order[]> {
   const { data, error } = await db
     .from("orders")
     .select("*")
     .eq("shop_id", shopId)
     .eq("status", "confirmed")
-    .order("updated_at", { ascending: false })
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(20)
+    .overrideTypes<OrderRow[], { merge: false }>();
+
+  if (error) throw dbError("Failed to load orders awaiting pricing", error);
+  if (!data || data.length === 0) return [];
+  return Promise.all(data.map((row) => withItems(db, row)));
+}
+
+/** Most recent completed/accepted order, used for "same as last time" reorders. */
+export async function findLastReorderableOrder(
+  db: DbClient,
+  customerId: string,
+): Promise<Order | null> {
+  const { data, error } = await db
+    .from("orders")
+    .select("*")
+    .eq("customer_id", customerId)
+    .in("status", ["accepted", "delivered"])
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle<OrderRow>();
 
-  if (error) throw dbError("Failed to load order awaiting pricing", error);
+  if (error) throw dbError("Failed to load previous order", error);
   if (!data) return null;
   return withItems(db, data);
+}
+
+/** Cancels an active order (confirmed, accepted or priced) and clears pricing state. */
+export async function cancelActiveOrder(db: DbClient, orderId: string): Promise<Order> {
+  const { data: current, error: loadError } = await db
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .maybeSingle<OrderRow>();
+
+  if (loadError) throw dbError("Failed to load order to cancel", loadError);
+  if (!current) throw new Error("Order not found");
+  assertTransition(current.status, "cancelled");
+
+  const { data: updated, error: updateError } = await db
+    .from("orders")
+    .update({
+      status: "cancelled",
+      pending_questions: [],
+      pricing_draft: null,
+    })
+    .eq("id", orderId)
+    .eq("status", current.status)
+    .select("*")
+    .maybeSingle<OrderRow>();
+
+  if (updateError) throw dbError("Failed to cancel order", updateError);
+  if (!updated) throw new Error("Order status changed while cancelling");
+  return withItems(db, updated);
+}
+
+export interface UpdateOrderCheckoutInput {
+  deliveryAddress?: string | null;
+  paymentMode?: Order["paymentMode"];
+  deliveryTime?: string | null;
+}
+
+/**
+ * Updates delivery address, payment mode or delivery time on an order that is
+ * already with the shopkeeper (confirmed, priced or accepted).
+ */
+export async function updateOrderCheckoutDetails(
+  db: DbClient,
+  orderId: string,
+  input: UpdateOrderCheckoutInput,
+): Promise<Order> {
+  const updates: Record<string, unknown> = {};
+  if (input.deliveryAddress !== undefined) {
+    updates.delivery_address = input.deliveryAddress;
+  }
+  if (input.paymentMode !== undefined) {
+    updates.payment_mode = input.paymentMode;
+  }
+  if (input.deliveryTime !== undefined) {
+    updates.delivery_time = input.deliveryTime;
+  }
+
+  const { data: current, error: loadError } = await db
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .maybeSingle<OrderRow>();
+
+  if (loadError) throw dbError("Failed to load order for checkout update", loadError);
+  if (!current) throw new Error("Order not found");
+
+  const allowed = new Set(["confirmed", "priced", "accepted"]);
+  if (!allowed.has(current.status)) {
+    throw new Error(`Order cannot be edited in status: ${current.status}`);
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return withItems(db, current);
+  }
+
+  const { data: updated, error: updateError } = await db
+    .from("orders")
+    .update(updates)
+    .eq("id", orderId)
+    .eq("status", current.status)
+    .select("*")
+    .maybeSingle<OrderRow>();
+
+  if (updateError) throw dbError("Failed to update order checkout details", updateError);
+  if (!updated) throw new Error("Order status changed while updating details");
+  return withItems(db, updated);
 }
 
 export interface CreateDraftOrderInput {
@@ -144,6 +340,9 @@ export interface CreateDraftOrderInput {
   customerId: string;
   items: readonly OrderItemDraft[];
   pendingQuestions: readonly string[];
+  deliveryAddress?: string | null;
+  paymentMode?: Order["paymentMode"];
+  deliveryTime?: string | null;
 }
 
 /** Creates a draft order and its items. Cleans up the order if item insertion fails. */
@@ -162,6 +361,9 @@ export async function createDraftOrder(
       customer_id: input.customerId,
       status: "draft",
       pending_questions: [...input.pendingQuestions],
+      delivery_address: input.deliveryAddress ?? null,
+      payment_mode: input.paymentMode ?? null,
+      delivery_time: input.deliveryTime ?? null,
     })
     .select("*")
     .single<OrderRow>();
@@ -192,6 +394,10 @@ export interface ReplaceDraftOrderItemsInput {
   orderId: string;
   items: readonly OrderItemDraft[];
   pendingQuestions: readonly string[];
+  /** Omit to keep the draft's existing checkout values. */
+  deliveryAddress?: string | null;
+  paymentMode?: Order["paymentMode"];
+  deliveryTime?: string | null;
 }
 
 /**
@@ -235,10 +441,23 @@ export async function replaceDraftOrderItems(
 
   const insertedIds = insertedItems.map((row) => row.id);
 
-  // 2. Update pending questions while the order is still a draft.
+  // 2. Update pending questions and checkout details while still a draft.
+  const draftUpdates: Record<string, unknown> = {
+    pending_questions: [...input.pendingQuestions],
+  };
+  if (input.deliveryAddress !== undefined) {
+    draftUpdates.delivery_address = input.deliveryAddress;
+  }
+  if (input.paymentMode !== undefined) {
+    draftUpdates.payment_mode = input.paymentMode;
+  }
+  if (input.deliveryTime !== undefined) {
+    draftUpdates.delivery_time = input.deliveryTime;
+  }
+
   const { data: updatedOrder, error: updateError } = await db
     .from("orders")
-    .update({ pending_questions: [...input.pendingQuestions] })
+    .update(draftUpdates)
     .eq("id", input.orderId)
     .eq("status", "draft")
     .select("*")
@@ -270,7 +489,12 @@ export async function replaceDraftOrderItems(
         .in("id", insertedIds);
       const { error: questionsRestoreError } = await db
         .from("orders")
-        .update({ pending_questions: previousQuestions })
+        .update({
+          pending_questions: previousQuestions,
+          delivery_address: currentOrder.delivery_address ?? null,
+          payment_mode: currentOrder.payment_mode ?? null,
+          delivery_time: currentOrder.delivery_time ?? null,
+        })
         .eq("id", input.orderId);
 
       logCleanupFailure("draft item replacement", newItemsCleanupError);

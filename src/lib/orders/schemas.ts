@@ -29,16 +29,39 @@ export const orderItemDraftSchema = z.object({
     .describe("Optional qualifier or ambiguity about this item"),
 });
 
+export const paymentModeSchema = z.enum(["cash", "upi", "udhaar"]);
+
 export const orderDraftSchema = z.object({
   items: z.array(orderItemDraftSchema).max(100),
   unclear: z
     .array(z.string().trim().max(500))
     .max(20)
     .describe("Short clarifying questions for unclear items or quantities"),
+  deliveryAddress: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .nullable()
+    .default(null)
+    .describe("Full delivery address stated by the customer, or null"),
+  paymentMode: paymentModeSchema
+    .nullable()
+    .default(null)
+    .describe("Payment preference: cash (COD), upi (pay now) or udhaar (pay later)"),
+  deliveryTime: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .nullable()
+    .default(null)
+    .describe("Requested delivery time stated by the customer, or null"),
 });
 
 export type OrderItemDraft = z.infer<typeof orderItemDraftSchema>;
 export type OrderDraft = z.infer<typeof orderDraftSchema>;
+export type DraftPaymentMode = z.infer<typeof paymentModeSchema>;
 
 export const orderItemPricingSchema = z.object({
   position: z
@@ -119,6 +142,66 @@ function normalizeOptionalText(value: unknown, lowerCase = false): unknown {
 }
 
 /**
+ * Maps common ways customers say payment preferences to the stored modes.
+ * COD -> cash, UPI/pay now/pay before -> upi, udhaar/khata/pay later -> udhaar.
+ * Card payments and vague timing words ("after", "before", "later") return
+ * null so they cannot silently become udhaar/UPI.
+ */
+export function normalizePaymentMode(value: unknown): DraftPaymentMode | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return null;
+
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!normalized) return null;
+
+  if (
+    normalized.includes("card") ||
+    normalized.includes("visa") ||
+    normalized.includes("master")
+  ) {
+    return null;
+  }
+
+  if (
+    normalized === "cod" ||
+    normalized.includes("cash") ||
+    normalized.includes("ondelivery")
+  ) {
+    return "cash";
+  }
+  const isUdhaar =
+    ["udhaar", "udhar", "udhari", "khata", "khatabook"].some((keyword) =>
+      normalized.includes(keyword),
+    ) ||
+    normalized === "paylater" ||
+    /^baad(?:me|mein)$/.test(normalized);
+  if (isUdhaar) {
+    return "udhaar";
+  }
+  if (
+    [
+      "upi",
+      "paynow",
+      "paybefore",
+      "prepaid",
+      "gpay",
+      "googlepay",
+      "phonepe",
+      "paytm",
+      "scan",
+      "qr",
+    ].some((keyword) => normalized.includes(keyword)) ||
+    normalized === "online" ||
+    normalized === "onlinepay" ||
+    normalized === "onlinepayment" ||
+    normalized === "payonline"
+  ) {
+    return "upi";
+  }
+  return null;
+}
+
+/**
  * Cleans and validates raw model output into an OrderDraft.
  * Trims text, normalises empty optional fields to null, lowercases units and
  * rounds quantities to two decimals (the precision stored in the database).
@@ -155,15 +238,27 @@ export function normalizeOrderDraft(input: unknown): OrderDraft {
       )
     : record.unclear;
 
+  const rawAddress = normalizeOptionalText(record.deliveryAddress);
+  const rawDeliveryTime = normalizeOptionalText(record.deliveryTime);
   const parsed = orderDraftSchema.parse({
     ...record,
     items,
     unclear,
+    deliveryAddress:
+      typeof rawAddress === "string" ? rawAddress.slice(0, 500) : rawAddress,
+    paymentMode: normalizePaymentMode(record.paymentMode),
+    deliveryTime:
+      typeof rawDeliveryTime === "string"
+        ? rawDeliveryTime.slice(0, 160)
+        : rawDeliveryTime,
   });
 
   return {
     items: parsed.items,
     unclear: Array.from(new Set(parsed.unclear.filter((question) => question.length > 0))),
+    deliveryAddress: parsed.deliveryAddress,
+    paymentMode: parsed.paymentMode,
+    deliveryTime: parsed.deliveryTime,
   };
 }
 

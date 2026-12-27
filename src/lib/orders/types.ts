@@ -39,6 +39,10 @@ export interface Order {
   deliveryCharge: number;
   total: number | null;
   paymentMode: PaymentMode | null;
+  /** Where this order should be delivered (snapshot from the customer). */
+  deliveryAddress: string | null;
+  /** Requested delivery time as stated by the customer, if any. */
+  deliveryTime: string | null;
   /** Clarifying questions the bot is still waiting on for this draft. */
   pendingQuestions: string[];
   /** Partial shopkeeper pricing reply saved while waiting for missing details. */

@@ -2,37 +2,56 @@ import "server-only";
 
 import {
   acceptPricedOrder,
+  cancelActiveOrder,
   cancelDraftOrder,
   cancelPricedOrder,
   confirmDraftOrder,
+  countRecentWebhookEvents,
   createDraftOrder,
   ensureCustomer,
   ensureShop,
+  expireStaleOrdersForCustomer,
+  expireStaleOrdersForShop,
   findActiveOrder,
-  findConfirmedOrderForShop,
+  findConfirmedOrdersForShop,
   findCustomerById,
+  findLastReorderableOrder,
   priceOrder,
   reopenPricedOrder,
   replaceDraftOrderItems,
   savePricingDraft,
+  updateCustomerCheckoutDefaults,
+  updateOrderCheckoutDetails,
+  withConversationLock,
   type DbClient,
 } from "@/lib/db";
 import type { CustomerRow, ShopRow } from "@/lib/db/types";
 import { serverEnv } from "@/lib/env";
 import {
+  buildAddressSavedReply,
   buildCancelledReply,
-  buildConfirmedReply,
+  buildCardUnsupportedQuestion,
+  buildConfirmedOrderReply,
+  buildDeliveryTimeUnclearQuestion,
   buildErrorMessage,
   buildItemsReply,
   buildMediaUnsupportedReply,
   buildNoPendingPricingReply,
+  buildNoPreviousOrderReply,
+  buildOrderAcceptedReply,
+  buildOrderDetailsUpdatedReply,
   buildOrderInProgressReply,
+  buildOrderReviewReply,
+  buildOrderStatusReply,
+  buildPaymentSavedReply,
   buildPricedBillReply,
   buildPricingIssuesQuestions,
   buildPricingQuestionsReply,
   buildShopkeeperMediaUnsupportedReply,
   buildShopkeeperNewOrderMessage,
   buildShopkeeperOrderCancelledMessage,
+  buildShopkeeperOrderRefNotFoundReply,
+  buildShopkeeperOrderUpdatedMessage,
   buildShopkeeperPricingAck,
   buildShopkeeperPricingPrompt,
   buildShopkeeperTotalAcceptedMessage,
@@ -46,17 +65,32 @@ import {
   deriveMissingDetailQuestions,
   detectReplyLanguage,
   detectSpokenReplyLanguage,
+  isAcknowledgementOrThanks,
+  isCheckoutClarificationQuestion,
+  isOrderStatusIntent,
+  isPureGreeting,
   replyLanguageFromStored,
   toStoredLanguage,
+  type MissingCheckoutField,
   type ReplyLanguage,
 } from "@/lib/orders/conversation";
+import {
+  extractOrderRef,
+  isCheckoutChangeIntent,
+  isReorderIntent,
+  mentionsCardPayment,
+  orderRef as makeOrderRef,
+  paymentModeFromText,
+  sanitizeDeliveryAddress,
+  validateDeliveryTime,
+} from "@/lib/orders/guards";
 import {
   hasPricingData,
   mergeOrderPricing,
   resolveOrderPricing,
 } from "@/lib/orders/pricing";
-import type { OrderDraft } from "@/lib/orders/schemas";
-import type { Order } from "@/lib/orders/types";
+import type { OrderDraft, OrderItemDraft } from "@/lib/orders/schemas";
+import type { Order, PaymentMode } from "@/lib/orders/types";
 import {
   findVoiceMedia,
   normalizeVoiceTranscript,
@@ -117,6 +151,154 @@ function customerDisplayName(
   message: InboundWhatsAppMessage,
 ): string | null {
   return customer.name ?? message.profileName ?? null;
+}
+
+interface CheckoutDetails {
+  deliveryAddress: string | null;
+  paymentMode: PaymentMode | null;
+  deliveryTime: string | null;
+}
+
+function cleanOptional(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function checkoutFromOrder(order: Order): CheckoutDetails {
+  return {
+    deliveryAddress: cleanOptional(order.deliveryAddress),
+    paymentMode: order.paymentMode ?? null,
+    deliveryTime: cleanOptional(order.deliveryTime),
+  };
+}
+
+function savedCustomerCheckout(customer: CustomerRow): CheckoutDetails {
+  return {
+    deliveryAddress: cleanOptional(customer.address),
+    paymentMode: customer.preferred_payment_mode ?? null,
+    deliveryTime: null,
+  };
+}
+
+interface ResolvedCheckout {
+  checkout: CheckoutDetails;
+  questions: string[];
+}
+
+function mergeQuestions(...lists: readonly (readonly string[])[]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const list of lists) {
+    for (const question of list) {
+      const trimmed = question.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
+
+function checkoutChanged(previous: CheckoutDetails, next: CheckoutDetails): boolean {
+  return (
+    (previous.deliveryAddress ?? null) !== (next.deliveryAddress ?? null) ||
+    (previous.paymentMode ?? null) !== (next.paymentMode ?? null) ||
+    (previous.deliveryTime ?? null) !== (next.deliveryTime ?? null)
+  );
+}
+
+function hasExplicitCheckout(extracted: OrderDraft, messageText: string): boolean {
+  return (
+    sanitizeDeliveryAddress(extracted.deliveryAddress, null) !== null ||
+    mentionsCardPayment(messageText) ||
+    extracted.paymentMode !== null ||
+    paymentModeFromText(messageText) !== null ||
+    cleanOptional(extracted.deliveryTime) !== null
+  );
+}
+
+/**
+ * Combines what the customer just said with the draft/order's existing values
+ * and saved defaults. New info wins; saved address/payment lets a repeat
+ * customer order again with just an item message. Vague addresses fall back
+ * to the saved address, partial flat corrections merge with it, and invalid
+ * delivery times produce a localized clarification question.
+ */
+function resolveCheckout(
+  extracted: Pick<OrderDraft, "deliveryAddress" | "paymentMode" | "deliveryTime">,
+  previous: CheckoutDetails | null,
+  customer: CustomerRow,
+  messageText: string,
+  language: ReplyLanguage,
+): ResolvedCheckout {
+  const saved = savedCustomerCheckout(customer);
+  const fallbackAddress = previous?.deliveryAddress ?? saved.deliveryAddress;
+  const cardPayment = mentionsCardPayment(messageText);
+
+  const deliveryAddress = sanitizeDeliveryAddress(
+    extracted.deliveryAddress,
+    fallbackAddress,
+  );
+  const extractedPayment = cardPayment
+    ? null
+    : (extracted.paymentMode ?? paymentModeFromText(messageText));
+  const timeValidation = validateDeliveryTime(extracted.deliveryTime);
+  const timeWasProvided = cleanOptional(extracted.deliveryTime) !== null;
+
+  let deliveryTime = previous?.deliveryTime ?? null;
+  if (timeWasProvided) {
+    deliveryTime = timeValidation.invalid
+      ? (previous?.deliveryTime ?? null)
+      : timeValidation.value;
+  }
+
+  const questions: string[] = [];
+  if (cardPayment) questions.push(buildCardUnsupportedQuestion(language));
+  if (timeValidation.invalid) {
+    questions.push(buildDeliveryTimeUnclearQuestion(language));
+  }
+
+  return {
+    checkout: {
+      deliveryAddress: deliveryAddress ?? fallbackAddress,
+      paymentMode: cardPayment
+        ? (previous?.paymentMode ?? saved.paymentMode)
+        : (extractedPayment ?? previous?.paymentMode ?? saved.paymentMode),
+      deliveryTime,
+    },
+    questions,
+  };
+}
+
+function missingCheckoutFields(checkout: CheckoutDetails): MissingCheckoutField[] {
+  const missing: MissingCheckoutField[] = [];
+  if (!checkout.deliveryAddress) missing.push("address");
+  if (!checkout.paymentMode) missing.push("payment");
+  return missing;
+}
+
+async function saveCustomerCheckoutDefaults(
+  db: DbClient,
+  customer: CustomerRow,
+  checkout: Pick<CheckoutDetails, "deliveryAddress" | "paymentMode">,
+): Promise<void> {
+  const address = cleanOptional(checkout.deliveryAddress);
+  const paymentMode = checkout.paymentMode ?? null;
+  if (!address && !paymentMode) return;
+
+  try {
+    await updateCustomerCheckoutDefaults(db, customer.id, {
+      address,
+      preferredPaymentMode: paymentMode,
+    });
+  } catch (error) {
+    // Saving defaults is a convenience for repeat orders; never fail the order.
+    console.error("[orders] failed to save customer checkout defaults", {
+      customerId: customer.id,
+      error: errorMessage(error),
+    });
+  }
 }
 
 async function transcribeInboundVoice(
@@ -197,10 +379,14 @@ async function replyToVoiceFallback(
  * order state.
  *
  * Customer flow:
- * - no open order -> extract items with Sarvam 105B -> create draft -> reply
- *   with the item list (or clarifying questions)
- * - open draft -> confirm / cancel / merge a clarification or edit -> reply
- * - confirmed order -> shopkeeper is notified and the customer is acknowledged
+ * - no open draft/priced order -> extract items + checkout details with
+ *   Sarvam 105B. When items are clear and address + payment are known (stated
+ *   or saved on the customer), the order is confirmed and sent to the
+ *   shopkeeper in the same message; otherwise one combined reply asks for
+ *   every missing detail or clarification. New orders are allowed while an
+ *   older confirmed/accepted order is still in progress.
+ * - open draft -> cancel / merge clarifications, edits or checkout details;
+ *   confirm automatically once complete
  * - priced order -> customer confirms (accepted), rejects (back to confirmed)
  *   or cancels the order
  *
@@ -212,6 +398,9 @@ async function replyToVoiceFallback(
  * The Twilio webhook has already persisted the event and acknowledged Twilio
  * before this runs asynchronously.
  */
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const MAX_INBOUND_MESSAGES_PER_MINUTE = 15;
+
 export async function processInboundWhatsAppMessage(
   message: InboundWhatsAppMessage,
   db: DbClient,
@@ -220,70 +409,90 @@ export async function processInboundWhatsAppMessage(
   let language: ReplyLanguage = detectReplyLanguage(message.body) ?? "hinglish";
 
   try {
-    const shopkeeperPhone = normalizeWhatsAppPhone(serverEnv.shopkeeperPhone());
-    const isShopkeeper = senderPhone === shopkeeperPhone;
-    const audio = findVoiceMedia(message.media);
-    let text = message.body.trim();
-    let detected = detectReplyLanguage(message.body);
-
-    if (audio) {
-      const transcription = await transcribeInboundVoice(message, audio);
-      if (!transcription) {
-        await replyToVoiceFallback(db, message, isShopkeeper, "failed");
-        return;
-      }
-      text = transcription.transcript;
-      if (!text) {
-        console.info("[orders] voice note transcript empty", {
-          messageSid: message.messageSid,
-        });
-        await replyToVoiceFallback(db, message, isShopkeeper, "empty");
-        return;
-      }
-      detected = detectSpokenReplyLanguage(text, transcription.languageCode);
-      language = detected ?? language;
+    const sinceIso = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
+    const recentCount = await countRecentWebhookEvents(db, senderPhone, sinceIso);
+    if (recentCount > MAX_INBOUND_MESSAGES_PER_MINUTE) {
+      console.warn("[orders] rate limit exceeded; skipping message", {
+        messageSid: message.messageSid,
+        recentCount,
+      });
+      return;
     }
+  } catch (error) {
+    // Cost guard must never block legitimate messages when counting fails.
+    console.error("[orders] rate limit check failed; continuing without limit", {
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
 
-    const hasUnsupportedMedia = message.media.length > 0 && !audio;
+  try {
+    await withConversationLock(db, senderPhone, async () => {
+      const shopkeeperPhone = normalizeWhatsAppPhone(serverEnv.shopkeeperPhone());
+      const isShopkeeper = senderPhone === shopkeeperPhone;
+      const audio = findVoiceMedia(message.media);
+      let text = message.body.trim();
+      let detected = detectReplyLanguage(message.body);
 
-    if (isShopkeeper) {
+      if (audio) {
+        const transcription = await transcribeInboundVoice(message, audio);
+        if (!transcription) {
+          await replyToVoiceFallback(db, message, isShopkeeper, "failed");
+          return;
+        }
+        text = transcription.transcript;
+        if (!text) {
+          console.info("[orders] voice note transcript empty", {
+            messageSid: message.messageSid,
+          });
+          await replyToVoiceFallback(db, message, isShopkeeper, "empty");
+          return;
+        }
+        detected = detectSpokenReplyLanguage(text, transcription.languageCode);
+        language = detected ?? language;
+      }
+
+      const hasUnsupportedMedia = message.media.length > 0 && !audio;
+
+      if (isShopkeeper) {
+        const shop = await ensureShop(db, {
+          phone: shopkeeperPhone,
+          name: serverEnv.shopName(),
+          language: detected ? toStoredLanguage(detected) : null,
+        });
+
+        language = detected ?? shopReplyLanguage(shop);
+
+        if (hasUnsupportedMedia) {
+          await replyToShopkeeper(shop, buildShopkeeperMediaUnsupportedReply(language));
+          return;
+        }
+
+        await handleShopkeeperMessage(db, { shop, message, language, text });
+        return;
+      }
+
       const shop = await ensureShop(db, {
         phone: shopkeeperPhone,
         name: serverEnv.shopName(),
+      });
+
+      const customer = await ensureCustomer(db, {
+        shopId: shop.id,
+        phone: senderPhone,
+        name: message.profileName,
         language: detected ? toStoredLanguage(detected) : null,
       });
 
-      language = detected ?? shopReplyLanguage(shop);
+      language = detected ?? replyLanguageFromStored(customer.language);
 
       if (hasUnsupportedMedia) {
-        await replyToShopkeeper(shop, buildShopkeeperMediaUnsupportedReply(language));
+        await replyToCustomer(customer, buildMediaUnsupportedReply(language));
         return;
       }
 
-      await handleShopkeeperMessage(db, { shop, message, language, text });
-      return;
-    }
-
-    const shop = await ensureShop(db, {
-      phone: shopkeeperPhone,
-      name: serverEnv.shopName(),
+      await handleCustomerMessage(db, { shop, customer, message, language, text });
     });
-
-    const customer = await ensureCustomer(db, {
-      shopId: shop.id,
-      phone: senderPhone,
-      name: message.profileName,
-      language: detected ? toStoredLanguage(detected) : null,
-    });
-
-    language = detected ?? replyLanguageFromStored(customer.language);
-
-    if (hasUnsupportedMedia) {
-      await replyToCustomer(customer, buildMediaUnsupportedReply(language));
-      return;
-    }
-
-    await handleCustomerMessage(db, { shop, customer, message, language, text });
   } catch (error) {
     console.error("[orders] failed to process WhatsApp message", {
       messageSid: message.messageSid,
@@ -307,26 +516,56 @@ async function handleShopkeeperMessage(
   db: DbClient,
   ctx: ShopkeeperContext,
 ): Promise<void> {
-  const { shop, language, message, text } = ctx;
-  const order = await findConfirmedOrderForShop(db, shop.id);
-  if (!order) {
+  const { shop, language, text } = ctx;
+  await expireStaleOrdersForShop(db, shop.id);
+  const pendingOrders = await findConfirmedOrdersForShop(db, shop.id);
+  if (pendingOrders.length === 0) {
     await replyToShopkeeper(shop, buildNoPendingPricingReply(language));
     return;
   }
 
-  if (!text) {
-    await replyToShopkeeper(shop, buildShopkeeperPricingPrompt(order.items, language));
+  const pendingRefs = pendingOrders.map((order) => makeOrderRef(order.id));
+  const firstOrder = pendingOrders[0];
+
+  if (!text || isAcknowledgementOrThanks(text) || isPureGreeting(text)) {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperPricingPrompt(firstOrder.items, language, {
+        orderRef: pendingRefs[0],
+        pendingRefs,
+      }),
+    );
     return;
   }
 
-  await priceConfirmedOrder(db, { shop, order, text, language, message });
+  const requestedRef = extractOrderRef(text);
+  let order = firstOrder;
+  if (requestedRef) {
+    const matched = pendingOrders.find(
+      (candidate) => makeOrderRef(candidate.id) === requestedRef,
+    );
+    if (!matched) {
+      await replyToShopkeeper(
+        shop,
+        buildShopkeeperOrderRefNotFoundReply(pendingRefs, language),
+      );
+      return;
+    }
+    order = matched;
+  }
+
+  await priceConfirmedOrder(db, { ...ctx, order, pendingRefs });
 }
 
 async function priceConfirmedOrder(
   db: DbClient,
-  ctx: ShopkeeperContext & { order: Order; text: string },
+  ctx: ShopkeeperContext & {
+    order: Order;
+    pendingRefs: readonly string[];
+  },
 ): Promise<void> {
   const { shop, order, text, language, message } = ctx;
+  const ref = makeOrderRef(order.id);
 
   const extracted = await extractOrderPricing(text, {
     items: order.items.map((item, position) => ({
@@ -361,7 +600,7 @@ async function priceConfirmedOrder(
     });
     await replyToShopkeeper(
       shop,
-      buildPricingQuestionsReply(questions, language),
+      buildPricingQuestionsReply(questions, language, ref),
     );
     return;
   }
@@ -391,6 +630,10 @@ async function priceConfirmedOrder(
     items: resolution.pricing.items,
     deliveryCharge: resolution.pricing.deliveryCharge,
     total: resolution.pricing.total,
+    paymentMode: order.paymentMode,
+    deliveryAddress: order.deliveryAddress,
+    deliveryTime: order.deliveryTime,
+    orderRef: ref,
     language: replyLanguageFromStored(customer.language),
   });
 
@@ -423,6 +666,7 @@ async function priceConfirmedOrder(
         customerPhone: customer.phone,
         deliveryCharge: priced.deliveryCharge,
         total: priced.total ?? resolution.pricing.total,
+        orderRef: makeOrderRef(priced.id),
         language,
       }),
     );
@@ -436,29 +680,105 @@ async function priceConfirmedOrder(
   }
 }
 
+function activeOrderStatusReply(order: Order, language: ReplyLanguage): string {
+  const ref = makeOrderRef(order.id);
+  return order.status === "accepted"
+    ? buildOrderAcceptedReply(language, ref)
+    : buildOrderInProgressReply(language, ref);
+}
+
 async function handleCustomerMessage(
   db: DbClient,
   ctx: CustomerContext,
 ): Promise<void> {
   const { customer, language, text } = ctx;
 
+  await expireStaleOrdersForCustomer(db, customer.id);
   const activeOrder = await findActiveOrder(db, customer.id);
 
-  if (activeOrder) {
-    if (activeOrder.status === "draft") {
-      await handleDraftReply(db, ctx, activeOrder, text);
-      return;
-    }
-    if (activeOrder.status === "priced") {
-      await handlePricedReply(db, ctx, activeOrder, text);
-      return;
-    }
-
-    await replyToCustomer(customer, buildOrderInProgressReply(language));
+  if (activeOrder?.status === "draft") {
+    await handleDraftReply(db, ctx, activeOrder, text);
+    return;
+  }
+  if (activeOrder?.status === "priced") {
+    await handlePricedReply(db, ctx, activeOrder, text);
     return;
   }
 
+  const activeConfirmed =
+    activeOrder?.status === "confirmed" || activeOrder?.status === "accepted"
+      ? activeOrder
+      : null;
+
   if (!text) {
+    if (activeConfirmed) {
+      await replyToCustomer(customer, activeOrderStatusReply(activeConfirmed, language));
+      return;
+    }
+    await replyToCustomer(
+      customer,
+      buildItemsReply({ items: [], questions: [], language }),
+    );
+    return;
+  }
+
+  if (isReorderIntent(text)) {
+    await handleReorder(db, ctx);
+    return;
+  }
+
+  if (activeConfirmed) {
+    // Confirmed/accepted orders can still be cancelled, queried or edited.
+    if (classifyCustomerIntent(text) === "cancel") {
+      await cancelActiveOrderAndNotify(db, ctx, activeConfirmed);
+      return;
+    }
+    if (isOrderStatusIntent(text)) {
+      await replyToCustomer(
+        customer,
+        buildOrderStatusReply({
+          order: activeConfirmed,
+          orderRef: makeOrderRef(activeConfirmed.id),
+          language,
+        }),
+      );
+      return;
+    }
+    if (isAcknowledgementOrThanks(text) || isPureGreeting(text)) {
+      await replyToCustomer(customer, activeOrderStatusReply(activeConfirmed, language));
+      return;
+    }
+
+    if (isCheckoutChangeIntent(text) || mentionsCardPayment(text)) {
+      const extracted = await extractOrderItems(text, {
+        previousCheckout: checkoutFromOrder(activeConfirmed),
+      });
+      if (extracted.items.length > 0) {
+        await startDraftFromExtraction(db, ctx, extracted, text);
+        return;
+      }
+      await applyCheckoutEditToActiveOrder(
+        db,
+        ctx,
+        activeConfirmed,
+        extracted,
+        text,
+      );
+      return;
+    }
+
+    // Repeat orders are allowed even while an earlier order is awaiting the
+    // shopkeeper or out for delivery. A non-order message gets a status reply.
+    const extracted = await extractOrderItems(text);
+    if (extracted.items.length === 0) {
+      await replyToCustomer(customer, activeOrderStatusReply(activeConfirmed, language));
+      return;
+    }
+    await startDraftFromExtraction(db, ctx, extracted, text);
+    return;
+  }
+
+  if (isAcknowledgementOrThanks(text) || isPureGreeting(text)) {
     await replyToCustomer(
       customer,
       buildItemsReply({ items: [], questions: [], language }),
@@ -469,7 +789,7 @@ async function handleCustomerMessage(
   await createDraftFromText(db, ctx, text);
 }
 
-function isDraftConfirmable(draft: Order): boolean {
+function isDraftItemsConfirmable(draft: Order): boolean {
   if (draft.items.length === 0 || draft.pendingQuestions.length > 0) return false;
 
   return draft.items.every(
@@ -490,16 +810,144 @@ function resolveQuestions(draft: OrderDraft, language: ReplyLanguage): string[] 
   return deriveMissingDetailQuestions(draft.items, language);
 }
 
+function orderDraftQuestions(draft: Order, language: ReplyLanguage): string[] {
+  if (draft.pendingQuestions.length > 0) return draft.pendingQuestions;
+  return deriveMissingDetailQuestions(draft.items, language);
+}
+
+function itemsAsDrafts(items: Order["items"]): OrderItemDraft[] {
+  return items.map((item) => ({
+    name: item.name,
+    quantity: item.quantity,
+    unit: item.unit,
+    note: item.note,
+  }));
+}
+
+async function replyWithDraftStatus(
+  customer: CustomerRow,
+  items: Order["items"],
+  itemQuestions: readonly string[],
+  checkout: CheckoutDetails,
+  language: ReplyLanguage,
+): Promise<void> {
+  await replyToCustomer(
+    customer,
+    buildOrderReviewReply({
+      items,
+      itemQuestions: [...itemQuestions],
+      missingFields: missingCheckoutFields(checkout),
+      language,
+    }),
+  );
+}
+
+async function finishDraftOrReply(
+  db: DbClient,
+  ctx: CustomerContext,
+  draft: Order,
+  itemQuestions: readonly string[],
+  checkout: CheckoutDetails,
+): Promise<void> {
+  const missing = missingCheckoutFields(checkout);
+  if (itemQuestions.length === 0 && missing.length === 0) {
+    await confirmDraftAndNotify(db, ctx, draft, checkout);
+    return;
+  }
+
+  await replyWithDraftStatus(ctx.customer, draft.items, itemQuestions, checkout, ctx.language);
+}
+
+/**
+ * Creates a draft from a fresh extraction and confirms it immediately when
+ * the items and checkout details are complete; otherwise sends one combined
+ * reply asking for everything still missing.
+ */
+async function startDraftFromExtraction(
+  db: DbClient,
+  ctx: CustomerContext,
+  extracted: OrderDraft,
+  messageText: string,
+): Promise<void> {
+  const { shop, customer, language } = ctx;
+  const resolved = resolveCheckout(
+    extracted,
+    null,
+    customer,
+    messageText,
+    language,
+  );
+  const questions = mergeQuestions(
+    resolveQuestions(extracted, language),
+    resolved.questions,
+  );
+  const checkout = resolved.checkout;
+
+  const created = await createDraftOrder(db, {
+    shopId: shop.id,
+    customerId: customer.id,
+    items: extracted.items,
+    pendingQuestions: questions,
+    deliveryAddress: checkout.deliveryAddress,
+    paymentMode: checkout.paymentMode,
+    deliveryTime: checkout.deliveryTime,
+  });
+
+  console.info("[orders] draft order created", {
+    orderId: created.id,
+    itemCount: created.items.length,
+    questionCount: questions.length,
+    missingCheckout: missingCheckoutFields(checkout),
+  });
+
+  await finishDraftOrReply(db, ctx, created, questions, checkout);
+}
+
 async function createDraftFromText(
   db: DbClient,
   ctx: CustomerContext,
   text: string,
 ): Promise<void> {
-  const { shop, customer, language } = ctx;
-  const extracted = await extractOrderItems(text);
-  const questions = resolveQuestions(extracted, language);
+  const { customer, language } = ctx;
+  const saved = savedCustomerCheckout(customer);
+  const hasSaved = saved.deliveryAddress !== null || saved.paymentMode !== null;
+  const extracted = await extractOrderItems(
+    text,
+    hasSaved ? { previousCheckout: saved } : undefined,
+  );
 
   if (extracted.items.length === 0) {
+    if (hasExplicitCheckout(extracted, text)) {
+      const resolved = resolveCheckout(extracted, null, customer, text, language);
+      await saveCustomerCheckoutDefaults(db, customer, resolved.checkout);
+      const blocks: string[] = [];
+      const explicitAddress = sanitizeDeliveryAddress(extracted.deliveryAddress, null);
+      const explicitPayment = mentionsCardPayment(text)
+        ? null
+        : (extracted.paymentMode ?? paymentModeFromText(text));
+      if (explicitAddress && resolved.checkout.deliveryAddress) {
+        blocks.push(
+          buildAddressSavedReply(resolved.checkout.deliveryAddress, language),
+        );
+      } else if (explicitPayment) {
+        blocks.push(buildPaymentSavedReply(explicitPayment, language));
+      }
+      if (resolved.questions.length > 0) {
+        blocks.push(resolved.questions.join("\n"));
+      }
+      const reply =
+        blocks.length > 0
+          ? blocks.join("\n\n")
+          : buildItemsReply({
+              items: [],
+              questions: resolveQuestions(extracted, language),
+              language,
+            });
+      await replyToCustomer(customer, reply);
+      return;
+    }
+
+    const questions = resolveQuestions(extracted, language);
     await replyToCustomer(
       customer,
       buildItemsReply({ items: [], questions, language }),
@@ -507,23 +955,7 @@ async function createDraftFromText(
     return;
   }
 
-  const created = await createDraftOrder(db, {
-    shopId: shop.id,
-    customerId: customer.id,
-    items: extracted.items,
-    pendingQuestions: questions,
-  });
-
-  console.info("[orders] draft order created", {
-    orderId: created.id,
-    itemCount: created.items.length,
-    questionCount: questions.length,
-  });
-
-  await replyToCustomer(
-    customer,
-    buildItemsReply({ items: created.items, questions, language }),
-  );
+  await startDraftFromExtraction(db, ctx, extracted, text);
 }
 
 async function handleDraftReply(
@@ -533,27 +965,8 @@ async function handleDraftReply(
   text: string,
 ): Promise<void> {
   const { customer, language } = ctx;
+  const currentCheckout = checkoutFromOrder(draft);
   const intent = classifyCustomerIntent(text);
-
-  if (intent === "confirm") {
-    if (isDraftConfirmable(draft)) {
-      await confirmDraftAndNotify(db, ctx, draft);
-      return;
-    }
-
-    // A bare "haan"/"ok" cannot answer open questions or fill missing details.
-    // Re-ask instead of guessing or forwarding an incomplete order.
-    const questions =
-      draft.pendingQuestions.length > 0
-        ? draft.pendingQuestions
-        : deriveMissingDetailQuestions(draft.items, language);
-
-    await replyToCustomer(
-      customer,
-      buildItemsReply({ items: draft.items, questions, language }),
-    );
-    return;
-  }
 
   if (intent === "cancel") {
     await cancelDraftOrder(db, draft.id);
@@ -562,80 +975,162 @@ async function handleDraftReply(
     return;
   }
 
+  if (intent === "confirm") {
+    const questions = orderDraftQuestions(draft, language);
+    if (
+      questions.length === 0 &&
+      isDraftItemsConfirmable(draft) &&
+      missingCheckoutFields(currentCheckout).length === 0
+    ) {
+      await confirmDraftAndNotify(db, ctx, draft, currentCheckout);
+      return;
+    }
+
+    // A bare "haan"/"ok" cannot fill missing items or checkout details.
+    await replyWithDraftStatus(customer, draft.items, questions, currentCheckout, language);
+    return;
+  }
+
   if (!text) {
-    await replyToCustomer(
+    await replyWithDraftStatus(
       customer,
-      buildItemsReply({
-        items: draft.items,
-        questions: draft.pendingQuestions,
-        language,
-      }),
+      draft.items,
+      orderDraftQuestions(draft, language),
+      currentCheckout,
+      language,
+    );
+    return;
+  }
+
+  if (isAcknowledgementOrThanks(text) || isPureGreeting(text)) {
+    await replyWithDraftStatus(
+      customer,
+      draft.items,
+      orderDraftQuestions(draft, language),
+      currentCheckout,
+      language,
     );
     return;
   }
 
   const extracted = await extractOrderItems(text, {
-    previousItems: draft.items,
+    previousItems: draft.items.map(({ name, quantity, unit, note }) => ({
+      name,
+      quantity,
+      unit,
+      note,
+    })),
     previousQuestions: draft.pendingQuestions,
+    previousCheckout: {
+      deliveryAddress: currentCheckout.deliveryAddress,
+      paymentMode: currentCheckout.paymentMode,
+      deliveryTime: currentCheckout.deliveryTime,
+    },
   });
-  const questions = resolveQuestions(extracted, language);
 
-  if (extracted.items.length === 0) {
-    // Nothing usable in the reply: leave the current draft untouched and show
-    // it again (with its open questions, if any) instead of starting over.
-    const openQuestions =
-      draft.pendingQuestions.length > 0
-        ? draft.pendingQuestions
-        : deriveMissingDetailQuestions(draft.items, language);
-    await replyToCustomer(
-      customer,
-      buildItemsReply({
-        items: draft.items,
-        questions: openQuestions,
+  const hasNewCheckout = hasExplicitCheckout(extracted, text);
+  const resolved = resolveCheckout(
+    extracted,
+    currentCheckout,
+    customer,
+    text,
+    language,
+  );
+  const mergedCheckout = resolved.checkout;
+  const previousQuestions = orderDraftQuestions(draft, language);
+
+  let items: OrderItemDraft[] = extracted.items;
+  let baseQuestions: string[];
+
+  if (items.length === 0) {
+    if (!hasNewCheckout) {
+      // Nothing usable in the reply: leave the draft untouched and show what
+      // is still needed instead of starting over.
+      await replyWithDraftStatus(
+        customer,
+        draft.items,
+        previousQuestions,
+        currentCheckout,
         language,
-      }),
+      );
+      return;
+    }
+
+    // The reply only supplied checkout details; keep the existing items and
+    // carry over any checkout clarification questions the customer has not
+    // answered yet.
+    items = itemsAsDrafts(draft.items);
+    baseQuestions = previousQuestions.filter(
+      (question) => !isCheckoutClarificationQuestion(question),
     );
-    return;
+    const cardQuestion = buildCardUnsupportedQuestion(language);
+    const timeQuestion = buildDeliveryTimeUnclearQuestion(language);
+    const paymentProvided =
+      mentionsCardPayment(text) ||
+      extracted.paymentMode !== null ||
+      paymentModeFromText(text) !== null;
+    if (previousQuestions.includes(cardQuestion) && !paymentProvided) {
+      baseQuestions.push(cardQuestion);
+    }
+    if (
+      previousQuestions.includes(timeQuestion) &&
+      cleanOptional(extracted.deliveryTime) === null
+    ) {
+      baseQuestions.push(timeQuestion);
+    }
+  } else {
+    baseQuestions = resolveQuestions(extracted, language);
   }
+
+  const questions = mergeQuestions(baseQuestions, resolved.questions);
 
   const updated = await replaceDraftOrderItems(db, {
     orderId: draft.id,
-    items: extracted.items,
+    items,
     pendingQuestions: questions,
+    deliveryAddress: mergedCheckout.deliveryAddress,
+    paymentMode: mergedCheckout.paymentMode,
+    deliveryTime: mergedCheckout.deliveryTime,
   });
 
   console.info("[orders] draft order updated", {
     orderId: updated.id,
     itemCount: updated.items.length,
     questionCount: questions.length,
+    missingCheckout: missingCheckoutFields(mergedCheckout),
   });
 
-  await replyToCustomer(
-    customer,
-    buildItemsReply({ items: updated.items, questions, language }),
-  );
+  await finishDraftOrReply(db, ctx, updated, questions, mergedCheckout);
 }
 
 async function confirmDraftAndNotify(
   db: DbClient,
   ctx: CustomerContext,
   draft: Order,
+  checkout?: CheckoutDetails,
 ): Promise<void> {
   const { shop, customer, message, language } = ctx;
   const confirmed = await confirmDraftOrder(db, draft.id);
+  const effectiveCheckout = checkout ?? checkoutFromOrder(confirmed);
+  const deliveryAddress =
+    confirmed.deliveryAddress ?? effectiveCheckout.deliveryAddress;
+  const paymentMode = confirmed.paymentMode ?? effectiveCheckout.paymentMode;
+  const deliveryTime = confirmed.deliveryTime ?? effectiveCheckout.deliveryTime;
+  const ref = makeOrderRef(confirmed.id);
 
-  console.info("[orders] draft order confirmed", { orderId: confirmed.id });
+  // Saved checkout defaults are only updated when an order is actually
+  // confirmed, so abandoned drafts and partial replies cannot overwrite them.
+  await saveCustomerCheckoutDefaults(db, customer, {
+    deliveryAddress,
+    paymentMode,
+  });
 
-  // Try both outbound messages even if one fails: the order is already
-  // confirmed, so the shopkeeper should still hear about it and the customer
-  // should still get their confirmation when possible.
-  let customerReplyError: unknown = null;
-  try {
-    await replyToCustomer(customer, buildConfirmedReply(language));
-  } catch (error) {
-    customerReplyError = error;
-  }
+  console.info("[orders] draft order confirmed", {
+    orderId: confirmed.id,
+    orderRef: ref,
+  });
 
+  let shopkeeperNotified = true;
   try {
     await sendWhatsAppMessage({
       to: shop.phone,
@@ -643,14 +1138,168 @@ async function confirmDraftAndNotify(
         customerName: customerDisplayName(customer, message),
         customerPhone: customer.phone,
         items: confirmed.items,
+        deliveryAddress,
+        paymentMode,
+        deliveryTime,
+        orderRef: ref,
         language: shopReplyLanguage(shop),
       }),
     });
   } catch (error) {
-    // Log instead of sending the customer a misleading error reply (for
-    // example when the shopkeeper has not joined the Twilio Sandbox yet).
+    shopkeeperNotified = false;
     console.error("[orders] failed to notify shopkeeper about confirmed order", {
       orderId: confirmed.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
+
+  // The customer always gets a confirmation, but the copy is truthful when
+  // the shopkeeper notification failed (for example Sandbox not joined).
+  await replyToCustomer(
+    customer,
+    buildConfirmedOrderReply({
+      items: confirmed.items,
+      deliveryAddress,
+      paymentMode,
+      deliveryTime,
+      orderRef: ref,
+      shopkeeperNotified,
+      language,
+    }),
+  );
+}
+
+async function applyCheckoutEditToActiveOrder(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+  extracted: OrderDraft,
+  messageText: string,
+): Promise<void> {
+  const { shop, customer, language } = ctx;
+  const previous = checkoutFromOrder(order);
+  const resolved = resolveCheckout(
+    extracted,
+    previous,
+    customer,
+    messageText,
+    language,
+  );
+  const next = resolved.checkout;
+  const changed = checkoutChanged(previous, next);
+  let updated = order;
+  const blocks: string[] = [];
+
+  if (changed) {
+    updated = await updateOrderCheckoutDetails(db, order.id, {
+      deliveryAddress: next.deliveryAddress,
+      paymentMode: next.paymentMode,
+      deliveryTime: next.deliveryTime,
+    });
+    await saveCustomerCheckoutDefaults(db, customer, next);
+
+    console.info("[orders] active order checkout details updated", {
+      orderId: order.id,
+      status: order.status,
+    });
+
+    try {
+      await replyToShopkeeper(
+        shop,
+        buildShopkeeperOrderUpdatedMessage({
+          customerName: customerDisplayName(customer, ctx.message),
+          customerPhone: customer.phone,
+          items: updated.items,
+          deliveryAddress: updated.deliveryAddress,
+          paymentMode: updated.paymentMode,
+          deliveryTime: updated.deliveryTime,
+          orderRef: makeOrderRef(updated.id),
+          language: shopReplyLanguage(shop),
+        }),
+      );
+    } catch (error) {
+      console.error("[orders] failed to notify shopkeeper about updated details", {
+        orderId: updated.id,
+        messageSid: ctx.message.messageSid,
+        error: errorMessage(error),
+      });
+    }
+
+    blocks.push(
+      buildOrderDetailsUpdatedReply({
+        orderRef: makeOrderRef(updated.id),
+        deliveryAddress: updated.deliveryAddress,
+        paymentMode: updated.paymentMode,
+        deliveryTime: updated.deliveryTime,
+        language,
+      }),
+    );
+  }
+
+  if (resolved.questions.length > 0) {
+    blocks.push(resolved.questions.join("\n"));
+  }
+
+  if (order.status === "priced") {
+    if (blocks.length === 0) {
+      await replyToCustomer(customer, buildStoredBill(order, language));
+      return;
+    }
+    blocks.push(buildStoredBill(updated, language));
+    await replyToCustomer(customer, blocks.join("\n\n"));
+    return;
+  }
+
+  if (blocks.length === 0) {
+    await replyToCustomer(
+      customer,
+      buildOrderStatusReply({
+        order,
+        orderRef: makeOrderRef(order.id),
+        language,
+      }),
+    );
+    return;
+  }
+
+  await replyToCustomer(customer, blocks.join("\n\n"));
+}
+
+async function cancelActiveOrderAndNotify(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+): Promise<void> {
+  const { shop, customer, message, language } = ctx;
+  const cancelled = await cancelActiveOrder(db, order.id);
+  const ref = makeOrderRef(cancelled.id);
+
+  console.info("[orders] active order cancelled by customer", {
+    orderId: cancelled.id,
+    previousStatus: order.status,
+  });
+
+  let customerReplyError: unknown = null;
+  try {
+    await replyToCustomer(customer, buildCancelledReply(language, ref));
+  } catch (error) {
+    customerReplyError = error;
+  }
+
+  try {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperOrderCancelledMessage({
+        customerName: customerDisplayName(customer, message),
+        customerPhone: customer.phone,
+        orderRef: ref,
+        language: shopReplyLanguage(shop),
+      }),
+    );
+  } catch (error) {
+    console.error("[orders] failed to notify shopkeeper about cancelled order", {
+      orderId: cancelled.id,
       messageSid: message.messageSid,
       error: errorMessage(error),
     });
@@ -659,11 +1308,54 @@ async function confirmDraftAndNotify(
   if (customerReplyError) throw customerReplyError;
 }
 
+async function handleReorder(db: DbClient, ctx: CustomerContext): Promise<void> {
+  const { shop, customer, language } = ctx;
+  const lastOrder = await findLastReorderableOrder(db, customer.id);
+  if (!lastOrder) {
+    await replyToCustomer(customer, buildNoPreviousOrderReply(language));
+    return;
+  }
+
+  const saved = savedCustomerCheckout(customer);
+  const deliveryAddress =
+    saved.deliveryAddress ?? cleanOptional(lastOrder.deliveryAddress);
+  const paymentMode = saved.paymentMode ?? lastOrder.paymentMode ?? null;
+  const checkout: CheckoutDetails = {
+    deliveryAddress,
+    paymentMode,
+    deliveryTime: null,
+  };
+  const items = itemsAsDrafts(lastOrder.items);
+  const questions = deriveMissingDetailQuestions(items, language);
+
+  const created = await createDraftOrder(db, {
+    shopId: shop.id,
+    customerId: customer.id,
+    items,
+    pendingQuestions: questions,
+    deliveryAddress: checkout.deliveryAddress,
+    paymentMode: checkout.paymentMode,
+    deliveryTime: null,
+  });
+
+  console.info("[orders] reorder draft created from previous order", {
+    orderId: created.id,
+    sourceOrderId: lastOrder.id,
+    itemCount: created.items.length,
+  });
+
+  await finishDraftOrReply(db, ctx, created, questions, checkout);
+}
+
 function buildStoredBill(order: Order, language: ReplyLanguage): string {
   return buildPricedBillReply({
     items: order.items,
     deliveryCharge: order.deliveryCharge,
     total: order.total ?? 0,
+    paymentMode: order.paymentMode,
+    deliveryAddress: order.deliveryAddress,
+    deliveryTime: order.deliveryTime,
+    orderRef: makeOrderRef(order.id),
     language,
   });
 }
@@ -678,7 +1370,10 @@ async function handlePricedReply(
 
   if (order.total === null) {
     // Defensive: a priced order should always have a total.
-    await replyToCustomer(customer, buildOrderInProgressReply(language));
+    await replyToCustomer(
+      customer,
+      buildOrderInProgressReply(language, makeOrderRef(order.id)),
+    );
     return;
   }
 
@@ -702,8 +1397,29 @@ async function handlePricedReply(
     return;
   }
 
-  // Unclear reply: show the bill again with the confirm/reject instructions.
-  await replyToCustomer(customer, buildStoredBill(order, language));
+  if (isOrderStatusIntent(text)) {
+    await replyToCustomer(
+      customer,
+      buildOrderStatusReply({
+        order,
+        orderRef: makeOrderRef(order.id),
+        language,
+      }),
+    );
+    return;
+  }
+
+  if (isAcknowledgementOrThanks(text) || isPureGreeting(text)) {
+    await replyToCustomer(customer, buildStoredBill(order, language));
+    return;
+  }
+
+  // Any other reply might be a checkout change (address / payment / time);
+  // extract it against the current order details before falling back to the bill.
+  const extracted = await extractOrderItems(text, {
+    previousCheckout: checkoutFromOrder(order),
+  });
+  await applyCheckoutEditToActiveOrder(db, ctx, order, extracted, text);
 }
 
 async function acceptPricedOrderAndNotify(
@@ -714,6 +1430,7 @@ async function acceptPricedOrderAndNotify(
   const { shop, customer, message, language } = ctx;
   const accepted = await acceptPricedOrder(db, order.id);
   const total = accepted.total ?? order.total ?? 0;
+  const ref = makeOrderRef(accepted.id);
 
   console.info("[orders] priced order accepted by customer", {
     orderId: accepted.id,
@@ -722,7 +1439,7 @@ async function acceptPricedOrderAndNotify(
 
   let customerReplyError: unknown = null;
   try {
-    await replyToCustomer(customer, buildTotalAcceptedReply(language));
+    await replyToCustomer(customer, buildTotalAcceptedReply(language, ref));
   } catch (error) {
     customerReplyError = error;
   }
@@ -734,6 +1451,10 @@ async function acceptPricedOrderAndNotify(
         customerName: customerDisplayName(customer, message),
         customerPhone: customer.phone,
         total,
+        deliveryAddress: accepted.deliveryAddress ?? order.deliveryAddress,
+        paymentMode: accepted.paymentMode ?? order.paymentMode,
+        deliveryTime: accepted.deliveryTime ?? order.deliveryTime,
+        orderRef: ref,
         language: shopReplyLanguage(shop),
       }),
     );
@@ -757,6 +1478,7 @@ async function rejectPricedOrderAndNotify(
   const { shop, customer, message, language } = ctx;
   const rejectedTotal = order.total ?? 0;
   const reopened = await reopenPricedOrder(db, order.id);
+  const ref = makeOrderRef(reopened.id);
 
   console.info("[orders] customer rejected total; order reopened for pricing", {
     orderId: reopened.id,
@@ -765,7 +1487,7 @@ async function rejectPricedOrderAndNotify(
 
   let customerReplyError: unknown = null;
   try {
-    await replyToCustomer(customer, buildTotalRejectedReply(language));
+    await replyToCustomer(customer, buildTotalRejectedReply(language, ref));
   } catch (error) {
     customerReplyError = error;
   }
@@ -778,6 +1500,7 @@ async function rejectPricedOrderAndNotify(
         customerPhone: customer.phone,
         total: rejectedTotal,
         customerMessage,
+        orderRef: ref,
         language: shopReplyLanguage(shop),
       }),
     );
@@ -799,6 +1522,7 @@ async function cancelPricedOrderAndNotify(
 ): Promise<void> {
   const { shop, customer, message, language } = ctx;
   await cancelPricedOrder(db, order.id);
+  const ref = makeOrderRef(order.id);
 
   console.info("[orders] priced order cancelled by customer", {
     orderId: order.id,
@@ -806,7 +1530,7 @@ async function cancelPricedOrderAndNotify(
 
   let customerReplyError: unknown = null;
   try {
-    await replyToCustomer(customer, buildCancelledReply(language));
+    await replyToCustomer(customer, buildCancelledReply(language, ref));
   } catch (error) {
     customerReplyError = error;
   }
@@ -817,6 +1541,7 @@ async function cancelPricedOrderAndNotify(
       buildShopkeeperOrderCancelledMessage({
         customerName: customerDisplayName(customer, message),
         customerPhone: customer.phone,
+        orderRef: ref,
         language: shopReplyLanguage(shop),
       }),
     );

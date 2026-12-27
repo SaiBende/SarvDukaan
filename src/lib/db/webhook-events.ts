@@ -55,3 +55,19 @@ export async function markWebhookEventProcessed(
 
   if (error) throw dbError("Failed to mark webhook event processed", error);
 }
+
+/** Counts recent inbound messages from one phone for rate limiting. */
+export async function countRecentWebhookEvents(
+  db: DbClient,
+  fromPhone: string,
+  sinceIso: string,
+): Promise<number> {
+  const { count, error } = await db
+    .from("webhook_events")
+    .select("id", { count: "exact", head: true })
+    .eq("from_phone", fromPhone)
+    .gte("created_at", sinceIso);
+
+  if (error) throw dbError("Failed to count recent webhook events", error);
+  return count ?? 0;
+}

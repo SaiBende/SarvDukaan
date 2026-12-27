@@ -1,6 +1,6 @@
 import type { PricingIssue } from "@/lib/orders/pricing";
 import { roundMoney, type OrderItemDraft } from "@/lib/orders/schemas";
-import type { OrderItem } from "@/lib/orders/types";
+import type { Order, OrderItem, PaymentMode } from "@/lib/orders/types";
 
 export type ReplyLanguage = "hinglish" | "hindi" | "marathi" | "english";
 export type StoredLanguage = "hi-IN" | "mr-IN" | "en-IN";
@@ -585,6 +585,184 @@ export function classifyPricingReply(text: string): PricingDecision {
   return "other";
 }
 
+const ACK_TOKENS = new Set([
+  "thanks",
+  "thank",
+  "thanku",
+  "thx",
+  "dhanyavaad",
+  "dhanyavad",
+  "dhanyawad",
+  "shukriya",
+  "shukria",
+  "achha",
+  "accha",
+  "acha",
+  "badhiya",
+  "great",
+  "fine",
+  "cool",
+  "got",
+  "it",
+  "samajh",
+  "samjha",
+  "samjhi",
+  "mil",
+  "mila",
+  "gaya",
+  "gayi",
+  "theek",
+  "thik",
+  "ok",
+  "okay",
+  "okey",
+  "haan",
+  "han",
+  "ha",
+  "ji",
+  "good",
+  "nice",
+  "done",
+  "sure",
+  "right",
+  "correct",
+  "hmm",
+  "hmmm",
+  "you",
+  "bhaiya",
+  "bhai",
+  "didi",
+  "yaar",
+  "धन्यवाद",
+  "शुक्रिया",
+  "आभार",
+  "आभारी",
+  "ठीक",
+  "अच्छा",
+  "समझ",
+  "समझा",
+  "समजल",
+  "मिल",
+  "मिला",
+  "गया",
+  "गई",
+  "हाँ",
+  "हां",
+  "जी",
+  "हो",
+  "होय",
+  "बरोबर",
+  "आहे",
+]);
+
+const ACK_CORES = new Set([
+  "thanks",
+  "thank",
+  "thanku",
+  "thx",
+  "dhanyavaad",
+  "dhanyavad",
+  "dhanyawad",
+  "shukriya",
+  "shukria",
+  "ok",
+  "okay",
+  "okey",
+  "achha",
+  "accha",
+  "acha",
+  "samajh",
+  "samjha",
+  "samjhi",
+  "got",
+  "done",
+  "good",
+  "nice",
+  "fine",
+  "great",
+  "cool",
+  "hmm",
+  "hmmm",
+  "धन्यवाद",
+  "शुक्रिया",
+  "आभार",
+  "आभारी",
+  "अच्छा",
+  "समझ",
+  "समझा",
+  "समजल",
+  "हाँ",
+  "हां",
+  "जी",
+]);
+
+/** Short thanks/acknowledgement messages need no LLM call. */
+export function isAcknowledgementOrThanks(text: string): boolean {
+  const normalized = normalizeIntentText(text);
+  if (!normalized) return false;
+  const tokens = normalized.split(" ");
+  if (tokens.length > 6) return false;
+  return (
+    tokens.some((token) => ACK_CORES.has(token)) &&
+    tokens.every((token) => ACK_TOKENS.has(token))
+  );
+}
+
+const GREETING_WORDS = new Set([
+  "hi",
+  "hii",
+  "hiii",
+  "hello",
+  "helo",
+  "hey",
+  "namaste",
+  "namaskar",
+  "namaskaram",
+  "salaam",
+  "salam",
+  "sat",
+  "sri",
+  "akal",
+  "good",
+  "morning",
+  "afternoon",
+  "evening",
+  "gm",
+  "bhaiya",
+  "bhai",
+  "didi",
+  "ji",
+  "yaar",
+  "हैलो",
+  "नमस्ते",
+  "नमस्कार",
+  "सलाम",
+  "राम",
+  "जय",
+  "श्री",
+  "कृष्ण",
+  "केम",
+  "छो",
+]);
+
+/** True when the message is only a greeting, with no order content. */
+export function isPureGreeting(text: string): boolean {
+  const normalized = normalizeIntentText(text);
+  if (!normalized) return false;
+  const tokens = normalized.split(" ");
+  if (tokens.length > 5) return false;
+  return tokens.every((token) => GREETING_WORDS.has(token));
+}
+
+const STATUS_INTENT_RE =
+  /\b(?:status|order\s+status|kab\s+aay?ega|kab\s+tak\s+aay?ega|kitni\s+der|kitna\s+time|order\s+kah[aa]n?|mera\s+order|my\s+order|track|kya\s+chal\s+raha|delivery\s+kab|kab\s+milega)\b|स्थिति|कब\s+आएगा|कब\s+तक|कहाँ\s+है|कहा\s+है|मेरा\s+ऑर्डर|माझी\s+ऑर्डर|केव्हा\s+येईल|कुठे\s+आहे|ट्रॅक/iu;
+
+/** Customer is asking what happened to their order, not placing a new one. */
+export function isOrderStatusIntent(text: string): boolean {
+  const normalized = normalizeIntentText(text);
+  return normalized.length > 0 && STATUS_INTENT_RE.test(normalized);
+}
+
 export function formatQuantity(value: number): string {
   if (Number.isInteger(value)) return String(value);
   return value.toFixed(2).replace(/\.?0+$/, "");
@@ -683,6 +861,213 @@ const COPY = {
     marathi: "ऑर्डर कन्फर्म झाली! दुकानदाराकडून एकूण रकमेचा अपडेट येईल.",
     english: "Order confirmed! You'll get the total from the shopkeeper next.",
   },
+  confirmedHeader: {
+    hinglish: "Order confirm ho gaya! Shopkeeper ko bhej diya hai; total ka update aayega.",
+    hindi: "ऑर्डर कन्फर्म हो गया! दुकानदार को भेज दिया है; कुल राशि का अपडेट आएगा।",
+    marathi: "ऑर्डर कन्फर्म झाली! दुकानदाराला पाठवली आहे; एकूण रकमेचा अपडेट येईल.",
+    english: "Order confirmed and sent to the shopkeeper! You'll get the total next.",
+  },
+  confirmedHeaderPendingNotify: {
+    hinglish:
+      "Order confirm ho gaya hai, lekin shopkeeper ko abhi notification nahi ja saki. Order save hai — unse seedha baat karke ya unke message karne par total ka update aayega.",
+    hindi:
+      "ऑर्डर कन्फर्म हो गया है, लेकिन दुकानदार को अभी नोटिफिकेशन नहीं जा सकी। ऑर्डर सेव है — उनसे सीधे बात करें या उनके मैसेज करने पर कुल राशि का अपडेट आएगा।",
+    marathi:
+      "ऑर्डर कन्फर्म झाली आहे, पण दुकानदाराला आत्ता नोटिफिकेशन जाऊ शकले नाही. ऑर्डर सेव्ह आहे — त्यांच्याशी थेट बोला किंवा त्यांनी मेसेज केल्यावर एकूण रकमेचा अपडेट येईल.",
+    english:
+      "Your order is confirmed, but the shopkeeper notification could not be delivered right now. The order is saved — message the shopkeeper directly or wait for their reply for the total.",
+  },
+  confirmedHelp: {
+    hinglish:
+      "Kuch badalna ho to 'cancel', 'address change', 'payment change' ya 'status' likh dijiye.",
+    hindi:
+      "कुछ बदलना हो तो 'cancel', 'address change', 'payment change' या 'status' लिख दीजिए।",
+    marathi:
+      "काही बदलायचे असल्यास 'cancel', 'address change', 'payment change' किंवा 'status' लिहा.",
+    english:
+      "To change anything, reply with 'cancel', 'address change', 'payment change' or 'status'.",
+  },
+  orderRefLabel: {
+    hinglish: "Order",
+    hindi: "ऑर्डर",
+    marathi: "ऑर्डर",
+    english: "Order",
+  },
+  cardUnsupportedQuestion: {
+    hinglish: "Card payment supported nahi hai — COD, UPI ya Udhaar mein se choose karein.",
+    hindi: "कार्ड पेमेंट सपोर्टेड नहीं है — COD, UPI या उधार में से चुनें।",
+    marathi: "कार्ड पेमेंट सपोर्टेड नाही — COD, UPI किंवा उधारीमधून निवडा.",
+    english: "Card payments aren't supported — please choose COD, UPI or Udhaar.",
+  },
+  deliveryTimeUnclearQuestion: {
+    hinglish:
+      "Delivery time samajh nahi aaya — jaise '30 min', '7 baje' ya 'kal subah' bataiye (ASAP ke liye kuch na likhein).",
+    hindi:
+      "डिलीवरी का समय समझ नहीं आया — जैसे '30 मिनट', '7 बजे' या 'कल सुबह' बताइए (ASAP के लिए कुछ न लिखें)।",
+    marathi:
+      "डिलिव्हरीची वेळ समजली नाही — उदा. '30 मिनिटे', '7 वाजता' किंवा 'उद्या सकाळी' सांगा (ASAP साठी काही लिहू नका).",
+    english:
+      "I couldn't understand the delivery time — try '30 minutes', '7 pm' or 'tomorrow morning' (leave it out for ASAP).",
+  },
+  addressSavedItemsPrompt: {
+    hinglish:
+      "Address save kar liya: {address}\nAb order items bhejiye — jaise \"2 kilo atta aur ek Parle-G\".",
+    hindi:
+      "पता सेव कर लिया: {address}\nअब ऑर्डर के आइटम भेजिए — जैसे \"2 किलो आटा और एक पारले-जी\"।",
+    marathi:
+      "पत्ता सेव्ह केला: {address}\nआता ऑर्डरच्या वस्तू पाठवा — उदा. \"2 किलो आटा आणि एक पारले-जी\".",
+    english:
+      "Address saved: {address}\nNow send the items you'd like to order — for example \"2 kg atta and one Parle-G\".",
+  },
+  paymentSavedItemsPrompt: {
+    hinglish:
+      "Payment preference save kar liya: {payment}\nAb order items bhejiye — jaise \"2 kilo atta aur ek Parle-G\".",
+    hindi:
+      "भुगतान पसंद सेव कर लिया: {payment}\nअब ऑर्डर के आइटम भेजिए — जैसे \"2 किलो आटा और एक पारले-जी\"।",
+    marathi:
+      "पेमेंट पसंती सेव्ह केली: {payment}\nआता ऑर्डरच्या वस्तू पाठवा — उदा. \"2 किलो आटा आणि एक पारले-जी\".",
+    english:
+      "Payment preference saved: {payment}\nNow send the items you'd like to order — for example \"2 kg atta and one Parle-G\".",
+  },
+  noPreviousOrder: {
+    hinglish:
+      "Aapka koi pichhla order nahi mila. Items bhejiye, naya order bana denge.",
+    hindi: "आपका कोई पिछला ऑर्डर नहीं मिला। आइटम भेजिए, नया ऑर्डर बना देंगे।",
+    marathi: "तुमची आधीची ऑर्डर सापडली नाही. वस्तू पाठवा, नवीन ऑर्डर बनवू.",
+    english: "I couldn't find a previous order. Send the items and I'll create a new order.",
+  },
+  detailsUpdated: {
+    hinglish: "Order details update kar diye:",
+    hindi: "ऑर्डर की जानकारी अपडेट कर दी:",
+    marathi: "ऑर्डरची माहिती अपडेट केली:",
+    english: "Order details updated:",
+  },
+  statusTitle: {
+    hinglish: "Aapka order:",
+    hindi: "आपका ऑर्डर:",
+    marathi: "तुमची ऑर्डर:",
+    english: "Your order:",
+  },
+  statusLine: {
+    hinglish: "Status: {status}",
+    hindi: "स्थिति: {status}",
+    marathi: "स्थिती: {status}",
+    english: "Status: {status}",
+  },
+  statusHelp: {
+    hinglish: "Badlav ya cancel karne ke liye reply kijiye.",
+    hindi: "बदलाव या कैंसिल करने के लिए रिप्लाई कीजिए।",
+    marathi: "बदल किंवा कॅन्सल करण्यासाठी रिप्लाय करा.",
+    english: "Reply to change details or cancel.",
+  },
+  statusDraft: {
+    hinglish: "Draft (details pending)",
+    hindi: "ड्राफ्ट (जानकारी बाकी)",
+    marathi: "ड्राफ्ट (माहिती बाकी)",
+    english: "Draft (details pending)",
+  },
+  statusConfirmed: {
+    hinglish: "Shopkeeper ke paas (total ka intezaar)",
+    hindi: "दुकानदार के पास (कुल राशि का इंतज़ार)",
+    marathi: "दुकानदाराकडे (एकूण रकमेची प्रतीक्षा)",
+    english: "With the shopkeeper (waiting for total)",
+  },
+  statusPriced: {
+    hinglish: "Bill bheja gaya (aapke confirm karne ka intezaar)",
+    hindi: "बिल भेजा गया (आपके कन्फर्म करने का इंतज़ार)",
+    marathi: "बिल पाठवले (तुमच्या कन्फर्मची प्रतीक्षा)",
+    english: "Bill sent (waiting for your confirmation)",
+  },
+  statusAccepted: {
+    hinglish: "Accept (delivery ki taiyari)",
+    hindi: "स्वीकार (डिलीवरी की तैयारी)",
+    marathi: "स्वीकार (डिलिव्हरीची तयारी)",
+    english: "Accepted (preparing for delivery)",
+  },
+  statusDelivered: {
+    hinglish: "Delivered",
+    hindi: "डिलीवर हो गया",
+    marathi: "डिलिव्हर झाली",
+    english: "Delivered",
+  },
+  statusCancelled: {
+    hinglish: "Cancelled",
+    hindi: "कैंसिल",
+    marathi: "कॅन्सल",
+    english: "Cancelled",
+  },
+  statusExpired: {
+    hinglish: "Expired",
+    hindi: "एक्सपायर",
+    marathi: "एक्सपायर",
+    english: "Expired",
+  },
+  orderNeedDetails: {
+    hinglish: "Confirm karne ke liye ek hi message mein ye bata dijiye:",
+    hindi: "ऑर्डर कन्फर्म करने के लिए एक ही मैसेज में ये बता दीजिए:",
+    marathi: "ऑर्डर कन्फर्म करण्यासाठी एकाच मेसेजमध्ये हे सांगा:",
+    english: "To confirm, send these details in one message:",
+  },
+  askAddress: {
+    hinglish: "Delivery address (ghar/flat, street, area, city, pincode)",
+    hindi: "डिलीवरी पता (घर/फ्लैट, गली, एरिया, शहर, पिनकोड)",
+    marathi: "डिलिव्हरी पत्ता (घर/फ्लॅट, रस्ता, भाग, शहर, पिनकोड)",
+    english: "Delivery address (house/flat, street, area, city, pincode)",
+  },
+  askPayment: {
+    hinglish: "Payment: COD / UPI (abhi) / Udhaar (baad mein)",
+    hindi: "भुगतान: COD / UPI (अभी) / उधार (बाद में)",
+    marathi: "पेमेंट: COD / UPI (आता) / उधारी (नंतर)",
+    english: "Payment: COD / UPI (pay now) / Udhaar (pay later)",
+  },
+  deliveryTimeHint: {
+    hinglish: "Delivery time bhi bata sakte hain (na batayein to ASAP).",
+    hindi: "डिलीवरी का समय भी बता सकते हैं (न बताएँ तो ASAP)।",
+    marathi: "डिलिव्हरीची वेळ पण सांगू शकता (न सांगितल्यास ASAP).",
+    english: "You can also mention a delivery time (defaults to ASAP).",
+  },
+  addressLabel: {
+    hinglish: "Address",
+    hindi: "पता",
+    marathi: "पत्ता",
+    english: "Address",
+  },
+  paymentLabel: {
+    hinglish: "Payment",
+    hindi: "भुगतान",
+    marathi: "पेमेंट",
+    english: "Payment",
+  },
+  deliveryTimeLabel: {
+    hinglish: "Delivery time",
+    hindi: "डिलीवरी का समय",
+    marathi: "डिलिव्हरीची वेळ",
+    english: "Delivery time",
+  },
+  asap: {
+    hinglish: "ASAP (jitni jaldi ho sake)",
+    hindi: "ASAP (जितनी जल्दी हो सके)",
+    marathi: "ASAP (शक्य तितक्या लवकर)",
+    english: "ASAP (as soon as possible)",
+  },
+  paymentCash: {
+    hinglish: "COD (cash on delivery)",
+    hindi: "COD (कैश ऑन डिलीवरी)",
+    marathi: "COD (कॅश ऑन डिलिव्हरी)",
+    english: "COD (cash on delivery)",
+  },
+  paymentUpi: {
+    hinglish: "UPI (abhi pay)",
+    hindi: "UPI (अभी भुगतान)",
+    marathi: "UPI (आता पेमेंट)",
+    english: "UPI (pay now)",
+  },
+  paymentUdhaar: {
+    hinglish: "Udhaar (baad mein)",
+    hindi: "उधार (बाद में)",
+    marathi: "उधारी (नंतर)",
+    english: "Udhaar (pay later)",
+  },
   orderInProgress: {
     hinglish:
       "Aapka order shopkeeper ke paas hai. Total aur availability ka update aate hi hum batayenge.",
@@ -692,6 +1077,16 @@ const COPY = {
       "तुमची ऑर्डर दुकानदाराकडे आहे. एकूण रक्कम आणि उपलब्धतेचा अपडेट आल्यावर आम्ही तुम्हाला सांगू.",
     english:
       "Your order is with the shopkeeper. I'll update you as soon as the total and availability are confirmed.",
+  },
+  orderAccepted: {
+    hinglish:
+      "Aapka order accept ho chuka hai. Shopkeeper delivery ki taiyari kar rahe hain. Naya order karna ho to items bhej dijiye.",
+    hindi:
+      "आपका ऑर्डर स्वीकार हो चुका है। दुकानदार डिलीवरी की तैयारी कर रहे हैं। नया ऑर्डर करना हो तो आइटम भेज दीजिए।",
+    marathi:
+      "तुमची ऑर्डर स्वीकार झाली आहे. दुकानदार डिलिव्हरीची तयारी करत आहेत. नवीन ऑर्डर करायची असल्यास वस्तू पाठवा.",
+    english:
+      "Your order is accepted and the shopkeeper is preparing it for delivery. To order again, just send your items.",
   },
   error: {
     hinglish:
@@ -806,6 +1201,34 @@ const COPY = {
     marathi: "ग्राहकाने ऑर्डर कॅन्सल केली.",
     english: "The customer cancelled the order.",
   },
+  shopOrderUpdated: {
+    hinglish: "Customer ne order details update ki hain:",
+    hindi: "ग्राहक ने ऑर्डर की जानकारी अपडेट की है:",
+    marathi: "ग्राहकाने ऑर्डरची माहिती अपडेट केली आहे:",
+    english: "The customer updated the order details:",
+  },
+  shopOrderRefNotFound: {
+    hinglish: "Is reference ka koi pending order nahi mila.",
+    hindi: "इस रेफरेंस का कोई पेंडिंग ऑर्डर नहीं मिला।",
+    marathi: "या रेफरन्सची कोणतीही प्रलंबित ऑर्डर सापडली नाही.",
+    english: "No pending order matches that reference.",
+  },
+  shopPendingOrders: {
+    hinglish: "Pending orders: {refs}",
+    hindi: "पेंडिंग ऑर्डर: {refs}",
+    marathi: "प्रलंबित ऑर्डर: {refs}",
+    english: "Pending orders: {refs}",
+  },
+  shopReplyWithRefHint: {
+    hinglish:
+      "Ek se zyada order pending hain — sahi order ke liye reply mein uska #ref likhiye (bina ref ke sabse purana order lega).",
+    hindi:
+      "एक से ज़्यादा ऑर्डर पेंडिंग हैं — सही ऑर्डर के लिए रिप्लाई में उसका #ref लिखिए (बिना ref के सबसे पुराना ऑर्डर लिया जाएगा)।",
+    marathi:
+      "एकापेक्षा जास्त ऑर्डर प्रलंबित आहेत — योग्य ऑर्डरसाठी रिप्लायमध्ये त्याचा #ref लिहा (ref नसल्यास सर्वात जुनी ऑर्डर घेतली जाईल).",
+    english:
+      "Multiple orders are pending — include the order's #ref in your reply for the right one (without a ref, the oldest order is used).",
+  },
   noPendingPricing: {
     hinglish: "Abhi koi confirmed order pricing ke liye pending nahi hai.",
     hindi: "अभी कोई कन्फर्म ऑर्डर प्राइसिंग के लिए पेंडिंग नहीं है।",
@@ -904,6 +1327,13 @@ function formatTemplate(template: string, values: Record<string, string>): strin
   );
 }
 
+function orderRefLine(
+  ref: string | null | undefined,
+  language: ReplyLanguage,
+): string {
+  return ref ? `${COPY.orderRefLabel[language]} #${ref}` : "";
+}
+
 function cleanQuestions(questions: string[]): string[] {
   const seen = new Set<string>();
   const cleaned: string[] = [];
@@ -984,6 +1414,259 @@ export function buildItemsReply({
   ]);
 }
 
+export type MissingCheckoutField = "address" | "payment";
+
+export interface OrderReviewReplyInput {
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+  itemQuestions?: string[];
+  missingFields?: readonly MissingCheckoutField[];
+  language: ReplyLanguage;
+}
+
+/**
+ * One combined reply showing the understood items plus every missing detail
+ * (item clarifications, delivery address, payment choice) so the customer can
+ * finish checkout in a single reply.
+ */
+export function buildOrderReviewReply({
+  items,
+  itemQuestions = [],
+  missingFields = [],
+  language,
+}: OrderReviewReplyInput): string {
+  const questions = cleanQuestions(itemQuestions);
+  if (items.length === 0) {
+    return buildItemsReply({ items: [], questions, language });
+  }
+
+  const asks = [...questions];
+  if (missingFields.includes("address")) asks.push(COPY.askAddress[language]);
+  if (missingFields.includes("payment")) asks.push(COPY.askPayment[language]);
+
+  const blocks = [COPY.itemsIntro[language], bullets(items.map(formatOrderItemLine))];
+  if (asks.length > 0) {
+    blocks.push(COPY.orderNeedDetails[language], bullets(asks));
+    if (missingFields.length > 0) blocks.push(COPY.deliveryTimeHint[language]);
+  } else {
+    blocks.push(COPY.confirmPrompt[language]);
+  }
+  return joinBlocks(blocks);
+}
+
+export function formatPaymentMode(mode: PaymentMode, language: ReplyLanguage): string {
+  switch (mode) {
+    case "cash":
+      return COPY.paymentCash[language];
+    case "upi":
+      return COPY.paymentUpi[language];
+    case "udhaar":
+      return COPY.paymentUdhaar[language];
+  }
+}
+
+export function formatDeliveryTime(
+  deliveryTime: string | null | undefined,
+  language: ReplyLanguage,
+): string {
+  const trimmed = deliveryTime?.trim();
+  return trimmed ? trimmed : COPY.asap[language];
+}
+
+function checkoutDetailLines(
+  details: {
+    deliveryAddress?: string | null;
+    paymentMode?: PaymentMode | null;
+    deliveryTime?: string | null;
+  },
+  language: ReplyLanguage,
+): string[] {
+  const lines: string[] = [];
+  if (details.deliveryAddress?.trim()) {
+    lines.push(`${COPY.addressLabel[language]}: ${details.deliveryAddress.trim()}`);
+  }
+  if (details.paymentMode) {
+    lines.push(
+      `${COPY.paymentLabel[language]}: ${formatPaymentMode(details.paymentMode, language)}`,
+    );
+  }
+  if (details.deliveryTime !== undefined) {
+    lines.push(
+      `${COPY.deliveryTimeLabel[language]}: ${formatDeliveryTime(details.deliveryTime, language)}`,
+    );
+  }
+  return lines;
+}
+
+export interface ConfirmedOrderReplyInput {
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+  deliveryAddress: string | null;
+  paymentMode: PaymentMode | null;
+  deliveryTime: string | null;
+  language: ReplyLanguage;
+  orderRef?: string | null;
+  shopkeeperNotified?: boolean;
+}
+
+/** Confirmation sent to the customer once an order is complete and forwarded. */
+export function buildConfirmedOrderReply({
+  items,
+  deliveryAddress,
+  paymentMode,
+  deliveryTime,
+  language,
+  orderRef,
+  shopkeeperNotified = true,
+}: ConfirmedOrderReplyInput): string {
+  return joinBlocks([
+    shopkeeperNotified
+      ? COPY.confirmedHeader[language]
+      : COPY.confirmedHeaderPendingNotify[language],
+    orderRefLine(orderRef, language),
+    bullets(items.map(formatOrderItemLine)),
+    checkoutDetailLines(
+      { deliveryAddress, paymentMode, deliveryTime },
+      language,
+    ).join("\n"),
+    COPY.confirmedHelp[language],
+  ]);
+}
+
+export function buildAddressSavedReply(
+  address: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.addressSavedItemsPrompt[language], {
+    address: address.trim(),
+  });
+}
+
+export function buildPaymentSavedReply(
+  paymentMode: PaymentMode,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.paymentSavedItemsPrompt[language], {
+    payment: formatPaymentMode(paymentMode, language),
+  });
+}
+
+export function buildCardUnsupportedQuestion(language: ReplyLanguage): string {
+  return COPY.cardUnsupportedQuestion[language];
+}
+
+export function buildDeliveryTimeUnclearQuestion(language: ReplyLanguage): string {
+  return COPY.deliveryTimeUnclearQuestion[language];
+}
+
+export function buildNoPreviousOrderReply(language: ReplyLanguage): string {
+  return COPY.noPreviousOrder[language];
+}
+
+const CHECKOUT_CLARIFICATION_QUESTIONS = new Set<string>([
+  ...Object.values(COPY.cardUnsupportedQuestion),
+  ...Object.values(COPY.deliveryTimeUnclearQuestion),
+]);
+
+/** True for the synthetic card / delivery-time clarification questions. */
+export function isCheckoutClarificationQuestion(question: string): boolean {
+  return CHECKOUT_CLARIFICATION_QUESTIONS.has(question.trim());
+}
+
+function statusLabel(status: Order["status"], language: ReplyLanguage): string {
+  switch (status) {
+    case "draft":
+      return COPY.statusDraft[language];
+    case "confirmed":
+      return COPY.statusConfirmed[language];
+    case "priced":
+      return COPY.statusPriced[language];
+    case "accepted":
+      return COPY.statusAccepted[language];
+    case "delivered":
+      return COPY.statusDelivered[language];
+    case "cancelled":
+      return COPY.statusCancelled[language];
+    case "expired":
+      return COPY.statusExpired[language];
+  }
+}
+
+export interface OrderStatusReplyInput {
+  order: Pick<
+    Order,
+    | "id"
+    | "status"
+    | "items"
+    | "total"
+    | "deliveryCharge"
+    | "deliveryAddress"
+    | "deliveryTime"
+    | "paymentMode"
+  >;
+  orderRef?: string | null;
+  language: ReplyLanguage;
+}
+
+/** Read-only summary of an order for "status" / "kab aayega" questions. */
+export function buildOrderStatusReply({
+  order,
+  orderRef,
+  language,
+}: OrderStatusReplyInput): string {
+  const summary: string[] = [];
+  if (order.total !== null) {
+    summary.push(`${COPY.billTotalLabel[language]}: ${formatMoney(order.total)}`);
+  }
+  const detailLines = checkoutDetailLines(
+    {
+      deliveryAddress: order.deliveryAddress ?? undefined,
+      paymentMode: order.paymentMode ?? undefined,
+      deliveryTime: order.deliveryTime,
+    },
+    language,
+  );
+
+  return joinBlocks([
+    COPY.statusTitle[language],
+    orderRefLine(orderRef, language),
+    formatTemplate(COPY.statusLine[language], {
+      status: statusLabel(order.status, language),
+    }),
+    bullets(order.items.map(formatOrderItemLine)),
+    detailLines.join("\n"),
+    summary.join("\n"),
+    COPY.statusHelp[language],
+  ]);
+}
+
+export interface OrderDetailsUpdatedReplyInput {
+  orderRef?: string | null;
+  deliveryAddress?: string | null;
+  paymentMode?: PaymentMode | null;
+  deliveryTime?: string | null;
+  language: ReplyLanguage;
+}
+
+export function buildOrderDetailsUpdatedReply({
+  orderRef,
+  deliveryAddress,
+  paymentMode,
+  deliveryTime,
+  language,
+}: OrderDetailsUpdatedReplyInput): string {
+  return joinBlocks([
+    COPY.detailsUpdated[language],
+    orderRefLine(orderRef, language),
+    checkoutDetailLines(
+      {
+        deliveryAddress: deliveryAddress ?? undefined,
+        paymentMode: paymentMode ?? undefined,
+        deliveryTime: deliveryTime === undefined ? undefined : deliveryTime,
+      },
+      language,
+    ).join("\n"),
+  ]);
+}
+
 export function buildMediaUnsupportedReply(language: ReplyLanguage): string {
   return COPY.mediaUnsupported[language];
 }
@@ -996,28 +1679,53 @@ export function buildVoiceTranscriptionFailedReply(language: ReplyLanguage): str
   return COPY.voiceFailed[language];
 }
 
-export function buildCancelledReply(language: ReplyLanguage): string {
-  return COPY.cancelled[language];
+export function buildCancelledReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([COPY.cancelled[language], orderRefLine(orderRef, language)]);
 }
 
 export function buildConfirmedReply(language: ReplyLanguage): string {
   return COPY.confirmed[language];
 }
 
-export function buildOrderInProgressReply(language: ReplyLanguage): string {
-  return COPY.orderInProgress[language];
+export function buildOrderInProgressReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([
+    COPY.orderInProgress[language],
+    orderRefLine(orderRef, language),
+  ]);
+}
+
+export function buildOrderAcceptedReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([
+    COPY.orderAccepted[language],
+    orderRefLine(orderRef, language),
+  ]);
 }
 
 export function buildErrorMessage(language: ReplyLanguage): string {
   return COPY.error[language];
 }
 
-export function buildTotalAcceptedReply(language: ReplyLanguage): string {
-  return COPY.totalAccepted[language];
+export function buildTotalAcceptedReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([COPY.totalAccepted[language], orderRefLine(orderRef, language)]);
 }
 
-export function buildTotalRejectedReply(language: ReplyLanguage): string {
-  return COPY.totalRejected[language];
+export function buildTotalRejectedReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([COPY.totalRejected[language], orderRefLine(orderRef, language)]);
 }
 
 export function formatMoney(value: number): string {
@@ -1066,6 +1774,11 @@ export interface PricedBillInput {
   deliveryCharge: number;
   total: number;
   language: ReplyLanguage;
+  paymentMode?: PaymentMode | null;
+  deliveryAddress?: string | null;
+  deliveryTime?: string | null;
+  orderRef?: string | null;
+  preface?: string | null;
 }
 
 /** Final bill sent to the customer after the shopkeeper prices the order. */
@@ -1074,6 +1787,11 @@ export function buildPricedBillReply({
   deliveryCharge,
   total,
   language,
+  paymentMode,
+  deliveryAddress,
+  deliveryTime,
+  orderRef,
+  preface,
 }: PricedBillInput): string {
   const subtotal = computeBillSubtotal(items);
   const summary: string[] = [];
@@ -1086,10 +1804,22 @@ export function buildPricedBillReply({
   }
   summary.push(`${COPY.billTotalLabel[language]}: ${formatMoney(total)}`);
 
+  const detailLines = checkoutDetailLines(
+    {
+      deliveryAddress: deliveryAddress ?? undefined,
+      paymentMode: paymentMode ?? undefined,
+      deliveryTime: deliveryTime === undefined ? undefined : deliveryTime,
+    },
+    language,
+  );
+
   return joinBlocks([
+    preface?.trim() || "",
     COPY.billIntro[language],
+    orderRefLine(orderRef, language),
     bullets(items.map((item) => formatBillItemLine(item, language))),
     summary.join("\n"),
+    detailLines.join("\n"),
     COPY.billConfirmPrompt[language],
   ]);
 }
@@ -1131,25 +1861,55 @@ export function buildPricingIssuesQuestions(
 export function buildPricingQuestionsReply(
   questions: readonly string[],
   language: ReplyLanguage,
+  orderRef?: string | null,
 ): string {
   const cleaned = cleanQuestions([...questions]);
   if (cleaned.length === 0) return COPY.shopNewOrderAsk[language];
 
   return joinBlocks([
     COPY.shopPricingQuestionsIntro[language],
+    orderRefLine(orderRef, language),
     bullets(cleaned),
     COPY.shopPricingQuestionsFooter[language],
   ]);
 }
 
+export interface ShopkeeperPricingPromptOptions {
+  orderRef?: string | null;
+  pendingRefs?: readonly string[];
+}
+
 export function buildShopkeeperPricingPrompt(
   items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[],
   language: ReplyLanguage,
+  options: ShopkeeperPricingPromptOptions = {},
 ): string {
+  const pendingRefs = options.pendingRefs ?? [];
   return joinBlocks([
     COPY.shopPricingPromptIntro[language],
+    orderRefLine(options.orderRef, language),
     bullets(items.map(formatOrderItemLine)),
+    pendingRefs.length > 1
+      ? formatTemplate(COPY.shopPendingOrders[language], {
+          refs: pendingRefs.map((ref) => `#${ref}`).join(", "),
+        })
+      : "",
+    pendingRefs.length > 1 ? COPY.shopReplyWithRefHint[language] : "",
     COPY.shopNewOrderAsk[language],
+  ]);
+}
+
+export function buildShopkeeperOrderRefNotFoundReply(
+  pendingRefs: readonly string[],
+  language: ReplyLanguage,
+): string {
+  return joinBlocks([
+    COPY.shopOrderRefNotFound[language],
+    pendingRefs.length > 0
+      ? formatTemplate(COPY.shopPendingOrders[language], {
+          refs: pendingRefs.map((ref) => `#${ref}`).join(", "),
+        })
+      : "",
   ]);
 }
 
@@ -1176,6 +1936,10 @@ export interface ShopkeeperOrderInput {
   customerName: string | null;
   customerPhone: string;
   items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+  deliveryAddress?: string | null;
+  paymentMode?: PaymentMode | null;
+  deliveryTime?: string | null;
+  orderRef?: string | null;
   language?: ReplyLanguage;
 }
 
@@ -1183,11 +1947,24 @@ export function buildShopkeeperNewOrderMessage({
   customerName,
   customerPhone,
   items,
+  deliveryAddress,
+  paymentMode,
+  deliveryTime,
+  orderRef,
   language = "hinglish",
 }: ShopkeeperOrderInput): string {
   return joinBlocks([
     COPY.shopNewOrderTitle[language],
+    orderRefLine(orderRef, language),
     bullets(items.map(formatOrderItemLine)),
+    checkoutDetailLines(
+      {
+        deliveryAddress: deliveryAddress ?? undefined,
+        paymentMode: paymentMode ?? undefined,
+        deliveryTime: deliveryTime === undefined ? undefined : deliveryTime,
+      },
+      language,
+    ).join("\n"),
     customerLabel(customerName, customerPhone, language),
     COPY.shopNewOrderAsk[language],
   ]);
@@ -1198,6 +1975,7 @@ export interface ShopkeeperPricingAckInput {
   customerPhone: string;
   deliveryCharge: number;
   total: number;
+  orderRef?: string | null;
   language: ReplyLanguage;
 }
 
@@ -1206,6 +1984,7 @@ export function buildShopkeeperPricingAck({
   customerPhone,
   deliveryCharge,
   total,
+  orderRef,
   language,
 }: ShopkeeperPricingAckInput): string {
   const totalLine =
@@ -1216,6 +1995,7 @@ export function buildShopkeeperPricingAck({
 
   return joinBlocks([
     COPY.shopBillSentTitle[language],
+    orderRefLine(orderRef, language),
     customerLabel(customerName, customerPhone, language),
     totalLine,
     COPY.shopWaitingForCustomer[language],
@@ -1226,6 +2006,10 @@ export interface ShopkeeperTotalAcceptedInput {
   customerName: string | null;
   customerPhone: string;
   total: number;
+  deliveryAddress?: string | null;
+  paymentMode?: PaymentMode | null;
+  deliveryTime?: string | null;
+  orderRef?: string | null;
   language: ReplyLanguage;
 }
 
@@ -1233,13 +2017,26 @@ export function buildShopkeeperTotalAcceptedMessage({
   customerName,
   customerPhone,
   total,
+  deliveryAddress,
+  paymentMode,
+  deliveryTime,
+  orderRef,
   language,
 }: ShopkeeperTotalAcceptedInput): string {
   return joinBlocks([
     formatTemplate(COPY.shopTotalAccepted[language], {
       total: formatMoney(total),
     }),
+    orderRefLine(orderRef, language),
     customerLabel(customerName, customerPhone, language),
+    checkoutDetailLines(
+      {
+        deliveryAddress: deliveryAddress ?? undefined,
+        paymentMode: paymentMode ?? undefined,
+        deliveryTime: deliveryTime === undefined ? undefined : deliveryTime,
+      },
+      language,
+    ).join("\n"),
     COPY.shopAcceptedNext[language],
   ]);
 }
@@ -1249,6 +2046,7 @@ export interface ShopkeeperTotalRejectedInput {
   customerPhone: string;
   total: number;
   customerMessage?: string;
+  orderRef?: string | null;
   language: ReplyLanguage;
 }
 
@@ -1257,12 +2055,14 @@ export function buildShopkeeperTotalRejectedMessage({
   customerPhone,
   total,
   customerMessage,
+  orderRef,
   language,
 }: ShopkeeperTotalRejectedInput): string {
   const blocks = [
     formatTemplate(COPY.shopTotalRejected[language], {
       total: formatMoney(total),
     }),
+    orderRefLine(orderRef, language),
     customerLabel(customerName, customerPhone, language),
   ];
 
@@ -1276,16 +2076,49 @@ export function buildShopkeeperTotalRejectedMessage({
 export interface ShopkeeperOrderCancelledInput {
   customerName: string | null;
   customerPhone: string;
+  orderRef?: string | null;
   language: ReplyLanguage;
 }
 
 export function buildShopkeeperOrderCancelledMessage({
   customerName,
   customerPhone,
+  orderRef,
   language,
 }: ShopkeeperOrderCancelledInput): string {
   return joinBlocks([
     COPY.shopOrderCancelled[language],
+    orderRefLine(orderRef, language),
     customerLabel(customerName, customerPhone, language),
+  ]);
+}
+
+export interface ShopkeeperOrderUpdatedInput extends ShopkeeperOrderInput {
+  language: ReplyLanguage;
+}
+
+export function buildShopkeeperOrderUpdatedMessage({
+  customerName,
+  customerPhone,
+  items,
+  deliveryAddress,
+  paymentMode,
+  deliveryTime,
+  orderRef,
+  language,
+}: ShopkeeperOrderUpdatedInput): string {
+  return joinBlocks([
+    COPY.shopOrderUpdated[language],
+    orderRefLine(orderRef, language),
+    customerLabel(customerName, customerPhone, language),
+    bullets(items.map(formatOrderItemLine)),
+    checkoutDetailLines(
+      {
+        deliveryAddress: deliveryAddress ?? undefined,
+        paymentMode: paymentMode ?? undefined,
+        deliveryTime: deliveryTime === undefined ? undefined : deliveryTime,
+      },
+      language,
+    ).join("\n"),
   ]);
 }

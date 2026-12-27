@@ -18,6 +18,10 @@ export interface CustomerRow {
   phone: string;
   name: string | null;
   language: string;
+  /** Saved default delivery address (migration 0003). */
+  address?: string | null;
+  /** Saved default payment preference (migration 0003). */
+  preferred_payment_mode?: PaymentMode | null;
   created_at: string;
   updated_at: string;
 }
@@ -33,6 +37,10 @@ export interface OrderRow {
   pending_questions: string[];
   /** Saved partial shopkeeper pricing reply (migration 0002). */
   pricing_draft?: unknown;
+  /** Delivery address snapshot (migration 0003). */
+  delivery_address?: string | null;
+  /** Requested delivery time as stated by the customer (migration 0003). */
+  delivery_time?: string | null;
   created_at: string;
   updated_at: string;
 }

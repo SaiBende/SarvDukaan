@@ -14,7 +14,7 @@ import {
 const ORDER_DRAFT_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["items", "unclear"],
+  required: ["items", "unclear", "deliveryAddress", "paymentMode", "deliveryTime"],
   properties: {
     items: {
       type: "array",
@@ -45,15 +45,37 @@ const ORDER_DRAFT_JSON_SCHEMA = {
       description:
         "One short clarifying question per unclear item or quantity; empty when the order is clear",
     },
+    deliveryAddress: {
+      type: ["string", "null"],
+      description:
+        "Full delivery address stated by the customer (house/flat, street, area, city, pincode), or null",
+    },
+    paymentMode: {
+      type: ["string", "null"],
+      description:
+        'Payment preference: "cash" for COD/cash on delivery, "upi" for UPI/online/pay now/pay before, "udhaar" for udhaar/khata/pay later, or null',
+    },
+    deliveryTime: {
+      type: ["string", "null"],
+      description:
+        'Requested delivery time as a short phrase, e.g. "as soon as possible", "by 7 pm", "tomorrow morning", or null',
+    },
   },
 } as const;
 
-export const ORDER_EXTRACTION_INSTRUCTIONS = `You extract kirana (grocery) orders from WhatsApp messages for an Indian neighbourhood shop.
+export const ORDER_EXTRACTION_INSTRUCTIONS = `You extract kirana (grocery) orders and checkout details from WhatsApp messages for an Indian neighbourhood shop.
 - Messages may be in Hindi, Marathi, English or a code-mixed Hinglish/Marathi style, in Devanagari or Roman script.
 - Keep item names close to how the customer said them (e.g. "Parle-G", "atta", "tel"). Do not translate brand names.
 - Normalise spoken quantities and Indian units: "dedh kilo" -> 1.5 kg, "do packet" -> 2 packet, "ek dozen" -> 12 piece, "paav" -> 0.25 kg.
+- For a single countable packaged item where the unit is obvious ("ek Parle-G", "do Maggi"), use piece or packet as the unit instead of asking.
 - If an item or quantity is ambiguous (e.g. "2 atta" with no unit), keep the quantity as stated and add one short question to "unclear".
-- If the message contains no order items (greeting, thanks, unrelated chat), return an empty items list and an empty unclear list.
+- Write every question in "unclear" in the same language and script as the customer's message.
+- Extract checkout details when the customer states them; otherwise use null. Never invent them:
+  - deliveryAddress: the full delivery address (house/flat, street, area, city, pincode/landmark). If the customer only says "home", "ghar" or "same address", leave it null unless a saved delivery address is provided in the context (then keep/use the saved address).
+  - paymentMode: "cash" for COD / cash on delivery / cash; "upi" for UPI / pay now / pay before / prepaid / GPay / PhonePe / Paytm; "udhaar" for udhaar / khata / pay later / baad mein. Otherwise null. If the customer mentions a credit/debit card, set paymentMode null (cards are not supported; the bot will ask them to choose COD, UPI or Udhaar). Do not treat a delivery-time phrase like "baad mein bhejna" as a payment mode.
+  - deliveryTime: requested delivery timing, short (e.g. "within 30 minutes", "by 7 pm", "tomorrow morning"). Leave null for ASAP/"jaldi" and for phrases that are not a delivery time.
+- Do not treat address, payment or delivery-time phrases as order items.
+- If the message contains no order items (greeting, thanks, unrelated chat), return an empty items list and an empty unclear list, but still fill checkout details if clearly stated.
 - Never invent a price or add items the customer did not ask for.
 Return only JSON that matches the provided schema.`;
 
@@ -64,11 +86,19 @@ export interface OrderExtractionContextItem {
   note: string | null;
 }
 
+export interface OrderExtractionCheckoutContext {
+  deliveryAddress: string | null;
+  paymentMode: string | null;
+  deliveryTime: string | null;
+}
+
 export interface ExtractOrderOptions {
   /** Current draft items when the customer is replying about an open draft. */
   previousItems?: readonly OrderExtractionContextItem[];
   /** Questions the bot asked about the draft, so the reply can be applied correctly. */
   previousQuestions?: readonly string[];
+  /** Current checkout details on the draft so replies only change what the customer mentions. */
+  previousCheckout?: OrderExtractionCheckoutContext;
 }
 
 /** One retry for malformed model output; API errors are never retried here. */
@@ -76,7 +106,9 @@ const MAX_EXTRACTION_ATTEMPTS = 2;
 
 function buildSystemPrompt(options: ExtractOrderOptions): string {
   const previousItems = options.previousItems ?? [];
-  if (previousItems.length === 0) return ORDER_EXTRACTION_INSTRUCTIONS;
+  const hasPreviousItems = options.previousItems !== undefined;
+  const hasCheckoutContext = options.previousCheckout !== undefined;
+  if (!hasPreviousItems && !hasCheckoutContext) return ORDER_EXTRACTION_INSTRUCTIONS;
 
   const draftContext = previousItems.map(({ name, quantity, unit, note }) => ({
     name,
@@ -87,6 +119,31 @@ function buildSystemPrompt(options: ExtractOrderOptions): string {
   const openQuestions = (options.previousQuestions ?? [])
     .map((question) => question.trim())
     .filter((question) => question.length > 0);
+  const previousCheckout = options.previousCheckout ?? {
+    deliveryAddress: null,
+    paymentMode: null,
+    deliveryTime: null,
+  };
+
+  const checkoutRules = [
+    "- paymentMode: update only if the customer mentions payment (COD/cash -> \"cash\", UPI/pay now/pay before -> \"upi\", udhaar/khata/pay later -> \"udhaar\"). A credit/debit card is not supported: keep paymentMode unchanged and the bot will ask the customer to choose COD/UPI/Udhaar. Otherwise keep the previous value.",
+    "- deliveryTime: update only if the customer mentions a delivery time. Otherwise keep the previous value.",
+    "- deliveryAddress: if the customer gives a full new address, return it. If they give a partial correction or extra detail (for example a new flat number), combine it with the previous address into one complete address, replacing the matching flat/house part. If they say \"same address\" or do not mention the address, keep the previous value. Vague phrases like \"ghar\" or \"home\" alone are not a full address: keep the previous value if one exists, otherwise null.",
+  ];
+
+  if (!hasPreviousItems) {
+    return `${ORDER_EXTRACTION_INSTRUCTIONS}
+
+The customer's current saved/active checkout details (for context only):
+${JSON.stringify(previousCheckout)}
+
+Rules for using saved checkout details:
+- Extract the items asked for in the latest message. If the message is only a checkout change or an address/payment/time statement with no items, return an empty items list.
+- Only return deliveryAddress, paymentMode or deliveryTime values that the customer states or changes in this latest message; leave unmentioned fields null. Do not copy unchanged saved values into the output.
+- If the customer gives a new full address, return it. If they give a partial correction such as a new flat number, combine it with the saved address and return the complete updated address. If they say "same address" or only mention another field, leave deliveryAddress null.
+- If the customer mentions a card payment, set paymentMode null.
+- If the message contains no items and no newly stated checkout details (greeting, thanks, unrelated chat), return empty items, empty unclear and null checkout fields.`;
+  }
 
   return `${ORDER_EXTRACTION_INSTRUCTIONS}
 
@@ -95,11 +152,15 @@ Current draft items:
 ${JSON.stringify(draftContext)}
 Open questions we asked the customer:
 ${JSON.stringify(openQuestions)}
+Current checkout details:
+${JSON.stringify(previousCheckout)}
 
 Update rules:
-- Return the complete updated order, including items the customer did not change, not just the new message.
+- Return the complete updated order, including items and checkout details the customer did not change, not just the new message.
 - Apply the reply to the matching item or open question. Keep unchanged items exactly as they are.
+- If the reply only gives an address, payment preference or delivery time, return all existing items unchanged.
 - If the reply adds items, add them; if it removes an item, omit it.
+${checkoutRules.join("\n")}
 - Never guess a quantity or unit, or invent an answer to an open question. Only fill a field when the latest reply explicitly provides it. If something is still unclear, keep it unresolved and ask one short question about it in "unclear".
 - Keep the quantity and unit null for any item that is still missing them.`;
 }
@@ -230,6 +291,8 @@ const ORDER_PRICING_INSTRUCTIONS = `You extract the shopkeeper's pricing reply f
 - total: final payable total in rupees stated by the shopkeeper (including delivery), else null. NEVER compute or invent the total from item prices; leave it null unless the shopkeeper stated it.
 - unclear: short questions in the same language/script as the shopkeeper's message only when availability or the final total is missing/contradictory. Do not ask for per-item prices when the final total is clear. If the message is unrelated to pricing, keep known values and ask for availability and the final total.
 - Messages may use words for numbers ("dedh", "do", "pachaas", "sau") and rupee markers (₹, Rs, rupaye). Convert them to numbers in rupees.
+- Ignore any order reference token like "#AB12CD" in the message.
+- Write questions in "unclear" in the same language and script as the shopkeeper's message.
 - Carry forward values from the current order and any previous partial pricing unless the latest message changes them.
 - Never invent prices, availability or charges.
 Return only JSON that matches the provided schema.`;

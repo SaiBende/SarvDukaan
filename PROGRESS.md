@@ -1,6 +1,6 @@
 # SarvDukaan — Progress & Working Context
 
-_Last updated: 26 December 2026_
+_Last updated: 27 December 2026_
 
 Quick snapshot of what exists, what is live, and what comes next. For the full product spec, architecture and roadmap, see [README.md](./README.md).
 
@@ -13,14 +13,18 @@ Quick snapshot of what exists, what is live, and what comes next. For the full p
 | Hackathon | Sarvam Year-End Hackathon (Dec 25–30, 2026) · Track: Open Initiative |
 | Tagline | **Bolo, aur order ho gaya.** |
 | Landing page, brand & SEO | ✅ Complete |
-| Custom domain & deployment | ✅ Live |
+| Custom domain & deployment | ✅ Live at [https://sarvdukaan.saibende.in](https://sarvdukaan.saibende.in), but ⚠️ Vercel is not deploying new commits (`2302cd4` not live; `/demo.mp4` 404) — check Vercel project Git connection |
 | Backend scaffold (webhook, SDK wrappers, schema) | ✅ Complete |
-| Milestone 1 — WhatsApp text orders | ✅ Implemented, committed and pushed (`5bf6f53`); ⏳ live WhatsApp testing blocked on migrations + env keys |
-| Milestone 2 — shopkeeper pricing & total confirmation | ✅ Implemented, committed and pushed (`d7e5cc4`); ⏳ live WhatsApp testing blocked on migrations + env keys |
-| Milestone 3 — voice-note orders (Saaras v4) | ✅ Implemented, committed and pushed (`7f1e446`); ⏳ live testing blocked on migrations + env keys |
+| Migrations `0001` + `0002` applied | ✅ Tables and `orders.pricing_draft` verified in Supabase; `0003_checkout_details.sql` and `0004_reliability.sql` are **pending application** |
+| Milestone 1 — WhatsApp text orders | ✅ Implemented, committed and pushed (`5bf6f53`); local real-Sarvam E2E verified; live WhatsApp customer testing blocked on second phone joining Twilio Sandbox |
+| Milestone 2 — shopkeeper pricing & total confirmation | ✅ Implemented, committed and pushed (`d7e5cc4`); live shopkeeper reply verified through Twilio Sandbox |
+| Milestone 3 — voice-note orders (Saaras v4) | ✅ Implemented, committed and pushed (`7f1e446`); mocked/harness verified |
+| Checkout details + repeat ordering (address, COD/UPI/udhaar, delivery time, 1–2 message confirm) | ✅ Implemented locally (uncommitted); migration `0003_checkout_details.sql` still to apply |
+| Reliability batch (audit #1–#7, #9, #12, #15, #16, #18: expiry, locks, rate limit, `#REF`/FIFO, post-confirm edits, guards) | ✅ Implemented locally (uncommitted); migration `0004_reliability.sql` still to apply |
 | Photo orders, Mayura/Bulbul voice replies, khata persistence, Samvaad | ⏳ Next up |
+| Landing page problem section & demo-video slot | ✅ Committed and pushed (`2302cd4`) with `public/demo.mp4` below the hero; ⚠️ not yet deployed by Vercel |
 | Evaluations runner | ⏳ Dataset starters + README exist; runner not built |
-| Demo video | ⏳ Pending |
+| Demo video | ✅ Local recording added (`public/demo.mp4`) and embedded below hero; ⚠️ not yet live |
 
 ## What is completed
 
@@ -83,6 +87,7 @@ All components are server components (no client-side JS added), responsive at 39
   | Canonical / OG / Twitter tags | Point to `https://sarvdukaan.saibende.in` |
 
 - Twilio Sandbox inbound webhook URL for live testing: `https://sarvdukaan.saibende.in/api/webhooks/twilio`.
+- ⚠️ **Deployment gap found 27 Dec 2026**: commit `2302cd4` (landing problem section, demo video, README) is pushed to `origin/main`, but the live site still serves cached old HTML (no `#demo`, no video, no problem section) and `/demo.mp4` returns `404`. GitHub shows no webhooks on the repo and the commit has no Vercel deployment/status — likely the Vercel project Git connection or production branch needs reconnecting in the Vercel Dashboard, followed by a redeploy. New code commits also will not go live until this is fixed.
 
 ### 5. Backend foundation
 
@@ -110,10 +115,14 @@ All components are server components (no client-side JS added), responsive at 39
   - Pricing merge/resolution helpers (`pricing.ts`): merge partial pricing replies, require shopkeeper-stated total, infer unstated delivery charge from total − item subtotal, validate arithmetic and surface targeted questions
   - Multilingual reply templates (Hinglish, Hindi, Marathi, English), language detection (including spoken-language code detection), draft/pricing intent classification and bill/notification/voice-fallback formatting (`conversation.ts`)
   - Voice-note helpers (`voice.ts`): audio content-type detection, first `audio/*` attachment selection, STT filename mapping, transcript whitespace normalisation
+  - Deterministic checkout/reliability guards (`guards.ts`): short order refs (`orderRef`/`extractOrderRef`), card-payment detection, payment normalisation, vague/partial address sanitisation, delivery-time validation, reorder/checkout-change intent detection.
   - Order orchestration service (`service.ts`)
 - **Database migrations** (`supabase/migrations/`):
   - `0001_init_schema.sql`: `shops`, `customers`, `orders` (with `pending_questions jsonb` array check), `order_items` (with `position`), `khata_entries`, `webhook_events` (unique `message_sid`); index `order_items (order_id, position)`; RLS enabled with no public policies.
-  - `0002_pricing_draft.sql`: nullable `orders.pricing_draft jsonb` (object-type check) for partial shopkeeper pricing replies. **Neither migration is applied yet.**
+  - `0002_pricing_draft.sql`: nullable `orders.pricing_draft jsonb` (object-type check) for partial shopkeeper pricing replies.
+  - `0003_checkout_details.sql` (**unapplied**): `customers.address`, `customers.preferred_payment_mode` (check `cash`/`upi`/`udhaar`), `orders.delivery_address`, `orders.delivery_time`. `orders.payment_mode` already existed from `0001`.
+  - `0004_reliability.sql` (**unapplied**): `conversation_locks` per-phone lease table (RLS enabled), `acquire_conversation_lock(text, integer)` / `release_conversation_lock(text)` RPCs, and `webhook_events (from_phone, created_at desc)` index for rate limiting.
+  - `0001` and `0002` are **applied** to Supabase and verified (tables, RLS and `orders.pricing_draft` present). `0003` and `0004` must both be run in the Supabase SQL editor before the new checkout/reliability code works live.
 - **Starter evaluation set** (`evals/`): `README.md` with metric definitions and `orders.sample.jsonl` with sample cases.
 
 ### 6. Milestone 1 — text orders on WhatsApp (committed `5bf6f53`, not yet live-tested)
@@ -143,7 +152,7 @@ All components are server components (no client-side JS added), responsive at 39
   - `OrderPricing { items[{ position, available, unitPrice, note }], deliveryCharge, total, unclear }` with Zod validation, normalisation, money rounding to 2 decimals and `OrderPricingFormatError`; item prices are per ordered unit.
   - `mergeOrderPricing` combines a new extraction with a saved partial reply (new non-null values win, old values fill gaps, stale qualifiers drop when availability flips).
   - `resolveOrderPricing` requires availability for every item and a shopkeeper-stated total; asks targeted questions for missing availability or total; unavailable items are excluded from the subtotal with price cleared; an unstated delivery charge is derived as `total − item subtotal`; stated prices + delivery must match total within ₹0.01 or the shopkeeper is asked for the correct total; previous per-unit prices are kept when a re-pricing reply only changes the total.
-- **Repositories** (`src/lib/db/`): `findCustomerById`; `ensureShop` optionally persists detected shopkeeper language; `findConfirmedOrderForShop` (latest confirmed by `updated_at`); `savePricingDraft`; `priceOrder` (updates item availability/prices/notes, then moves order `confirmed → priced` with delivery/total and clears draft/pending questions); `acceptPricedOrder`; `reopenPricedOrder` (`priced → confirmed`, clears draft); `cancelPricedOrder`.
+- **Repositories** (`src/lib/db/`): `findCustomerById`; `ensureShop` optionally persists detected shopkeeper language; `findConfirmedOrderForShop` (latest confirmed by `updated_at`; replaced in the reliability batch by FIFO `findConfirmedOrdersForShop`); `savePricingDraft`; `priceOrder` (updates item availability/prices/notes, then moves order `confirmed → priced` with delivery/total and clears draft/pending questions); `acceptPricedOrder`; `reopenPricedOrder` (`priced → confirmed`, clears draft); `cancelPricedOrder`.
 - **Sarvam 105B pricing extraction** (`llm.ts`): `extractOrderPricing(text, { items, previousTotal, previousPricingDraft })` using a strict JSON schema; instructions cover Hindi/Marathi/English/Hinglish, Devanagari, word numbers, per-unit conversion, carrying forward values, and never computing or inventing a total. Malformed output is retried once; API/network errors propagate immediately.
 - **Conversation and notifications** (`conversation.ts`): `classifyPricingReply` (`cancel | accept | reject | other`) with strict accept vocabulary (confirm tokens plus total/bill/sahi/theek/accept/…) and narrow reject vocabulary (nahi/galat/wrong/zyada/number phrases); pricing replies/acks are language-neutral. Added `formatMoney`, `buildPricedBillReply` (itemised lines with quantity, per-unit price, line total; unavailable labels; subtotal when computable, delivery only when >0, total; confirm/reject prompt), `buildPricingIssuesQuestions` / `buildPricingQuestionsReply`, `buildShopkeeperPricingPrompt`, `buildShopkeeperPricingAck`, `buildShopkeeperTotalAcceptedMessage`, `buildShopkeeperTotalRejectedMessage`, `buildShopkeeperOrderCancelledMessage`, `buildTotalAcceptedReply`, `buildTotalRejectedReply`, `buildNoPendingPricingReply`, `buildShopkeeperMediaUnsupportedReply`. `buildShopkeeperNewOrderMessage` now localises to shop language and asks for availability + total.
 - **Service flow** (`service.ts`):
@@ -170,7 +179,66 @@ All components are server components (no client-side JS added), responsive at 39
 - **Verification** (26 Dec 2026, local): `pnpm typecheck`, `pnpm lint` (0 errors, 4 pre-existing warnings) and `pnpm build` pass; **67 pure assertions** and **31 mocked-DB/Twilio/Sarvam service scenarios** pass. M3 coverage: full voice flow (customer voice order → confirm → shopkeeper voice pricing → customer voice acceptance), spoken Marathi/English language selection, empty transcript, download/STT failure fallbacks, uppercase/parameterised audio types and filenames, plus all M1/M2 regressions including photo-unsupported handling.
 - **Live testing**: committed and pushed as `7f1e446` on `main` (Vercel auto-deploys). Live WhatsApp E2E remains blocked on applying both migrations and adding Sarvam/Twilio/Supabase env keys in production.
 
-### 9. Documentation
+### 9. Checkout details & repeat ordering (implemented locally, uncommitted; extended by section 10)
+
+- **Scope**: fix the existing customer ordering flow so a customer can order repeatedly, checkout takes 1–2 customer messages, and each order captures delivery address, payment preference (COD/cash, UPI/pay now, udhaar/pay later) and delivery time (optional, defaults to ASAP). No change to the shopkeeper pricing/total-confirmation flow beyond showing the new details in messages.
+- **Root cause of repeat-order failure**: `findActiveOrder` returned any active order including `accepted`; accepted orders never leave `accepted`, so every later customer message hit the in-progress reply instead of starting a new order.
+- **Migration** (`supabase/migrations/0003_checkout_details.sql`): `customers.address`, `customers.preferred_payment_mode`; `orders.delivery_address`, `orders.delivery_time`. **Unapplied** — apply before live testing.
+- **Extraction** (`src/lib/sarvam/llm.ts`, `src/lib/orders/schemas.ts`):
+  - `ORDER_DRAFT_JSON_SCHEMA` and `OrderDraft` now include nullable `deliveryAddress`, `paymentMode` (`cash | upi | udhaar | null`) and `deliveryTime`.
+  - Instructions forbid treating address/payment/time phrases as items, map payment phrases (COD → cash, UPI/online/pay before → upi, udhaar/khata/pay later → udhaar), and add a rule to use piece/packet for single countable packaged items instead of asking.
+  - `normalizePaymentMode` defensively maps free-form payment strings; `normalizeOrderDraft` defaults missing fields to `null` so older shapes still parse.
+  - Draft follow-up calls pass `previousCheckout` (`deliveryAddress`, `paymentMode`, `deliveryTime`) along with existing items/questions; update rules say to return existing items unchanged when the reply only supplies checkout details and keep unmentioned fields.
+- **Repositories** (`src/lib/db/`):
+  - `updateCustomerCheckoutDefaults` saves a customer's latest non-empty address/payment preference (nulls ignored; failures are logged and never fail the order).
+  - `createDraftOrder` and `replaceDraftOrderItems` accept/store `deliveryAddress`, `paymentMode`, `deliveryTime`; compensation on replace failure restores the previous checkout values too.
+- **Conversation** (`src/lib/orders/conversation.ts`):
+  - New localised copy in Hinglish/Hindi/Marathi/English: checkout checklist intro, ask-address, ask-payment (COD/UPI/Udhaar), optional delivery-time hint, detail labels, ASAP fallback, payment labels, confirmed header, accepted-order status.
+  - `buildOrderReviewReply` shows items + every open item question + missing address/payment together in one reply.
+  - `buildConfirmedOrderReply` shows items, address, payment and delivery time (ASAP when unset).
+  - `buildPricedBillReply`, `buildShopkeeperNewOrderMessage` and `buildShopkeeperTotalAcceptedMessage` include address/payment/delivery-time lines.
+- **Service flow** (`src/lib/orders/service.ts`):
+  - A new order auto-confirms and notifies the shopkeeper as soon as items are clear and address + payment are available; otherwise it replies once with items and all missing info. Missing delivery time is shown as ASAP.
+  - Repeat customers reuse saved `customers.address` / `preferred_payment_mode` when the new message does not restate them, so an item-only message can confirm in one step. New address/payment in a message become the new saved defaults.
+  - While an earlier order is `confirmed` or `accepted`, a message with new items starts and confirms a new order (new extraction, no previous-draft context); a non-order message (e.g. "thanks") gets a status reply (`order accepted` or `order in progress`). Only a `draft` or `priced` order still captures the next message.
+  - Draft follow-up replies that supply only checkout details keep existing items; combined item-question + checkout replies still merge through `extractOrderItems` with `previousItems` / `previousQuestions` / `previousCheckout`.
+- **Known limitation (resolved in section 10)**: the shopkeeper pricing flow originally targeted only the latest `confirmed` order by `updated_at`, so an older confirmed order could be stranded. The reliability batch replaces this with FIFO pricing plus `#REF` targeting.
+- **Open question**: user mentioned delivery time being "free for some time etc." — currently this is modelled as a per-order `deliveryTime` text preference (optional, defaults to ASAP). If it means a shop-level free-delivery window/offer, that needs a separate design.
+- **Verification at checkout-flow stage (27 Dec 2026, local)**:
+  - `pnpm typecheck`, `pnpm lint` (0 errors; 4 pre-existing warnings in untracked `.github/modernize/...`) and `pnpm build` pass.
+  - New mocked service suite (`m4-checkout-test.mjs` in temp): **14 scenarios pass** — payment normalisation, first order asks items + address + payment together then confirms on message 2, one-message full checkout, repeat order after accepted using saved address/payment (ASAP default), new order while previous confirmed, checkout-only follow-up, combined item question + checkout, accepted-order greeting status, draft cancel, Hindi copy, saved address reuse, voice-note order with full checkout, priced bill/reject/reprice/accept with details, greeting prompt.
+  - Real-Sarvam live LLM harness (temp, no DB/Twilio network): extraction correctly captured address/payment/time from Hinglish/Hindi-style messages, 2-turn flow confirmed on turn 2, single-message full checkout confirmed immediately, "pay later" mapped to `udhaar`.
+  - The older `m2-service-test.mjs` (31 scenarios) encodes the previous explicit "haan to confirm draft" flow and auto-confirm-without-checkout assumptions, so it no longer passes as-is; it needs rewriting around the new auto-confirm flow. Pure tests (`m2-tests.mjs`, 67 assertions) still pass.
+
+### 10. Reliability & stability batch (audit items #1–#7, #9, #12, #15, #16, #18 — implemented locally, uncommitted)
+
+- **Scope**: approved stability batch on top of checkout/repeat ordering. No new customer-facing features beyond guards/clarifications and post-confirmation controls; shopkeeper pricing/total flow is unchanged except FIFO/ref handling and truthful notifications.
+- **Migration** (`supabase/migrations/0004_reliability.sql`): `conversation_locks` (phone primary key, `locked_until`, `updated_at`, RLS enabled) + `acquire_conversation_lock(text, integer)` / `release_conversation_lock(text)` RPCs, and index `webhook_events (from_phone, created_at desc)` for rate limiting. **Unapplied** — apply with `0003` before live testing.
+- **New deterministic helpers**:
+  - `src/lib/orders/guards.ts`: `orderRef` (last 6 alphanumerics of order id, uppercased) / `extractOrderRef`; `mentionsCardPayment`; `paymentModeFromText`; `isVagueAddress`; `normalizeDeliveryAddressText`; `sanitizeDeliveryAddress` (vague/same-address fallback, partial flat/house merge with saved address); `validateDeliveryTime`; `isReorderIntent`; `isCheckoutChangeIntent`.
+  - `src/lib/db/locks.ts`: `tryAcquireConversationLock`, `releaseConversationLock`, `withConversationLock` (per-phone lease, 90s TTL, 25s max wait, 350ms+ retry loop, release in `finally`).
+- **Expiry (#1, #15)**: `expireStaleOrdersForCustomer` / `expireStaleOrdersForShop` opportunistically mark stale `draft` orders older than 60 minutes and stale `confirmed`/`priced` orders older than 24 hours as `expired`, clearing pending questions and pricing drafts. Runs before customer and shopkeeper flows; a stale confirmed order is skipped for shopkeeper pricing without an LLM call.
+- **Multiple confirmed orders + `#REF` / FIFO (#2)**: `findConfirmedOrdersForShop` returns confirmed orders oldest first (`created_at`, then `id`; limited to 20). The shopkeeper sees pending refs; a reply with a `#REF` targets that order, and a reply without one prices the oldest confirmed order. Unknown refs get a no-matching-order reply without calling the extraction model. Order refs are included in shopkeeper prompts/acks and customer confirmations/bills/status/cancel messages. Customer extraction prompts ignore stray `#REF` text.
+- **Post-auto-confirm cancel/status/edit (#3, #18)**: `cancelActiveOrder` and `updateOrderCheckoutDetails` work on `confirmed`, `priced` and `accepted` orders; state transitions allow active → `cancelled` and active → `expired`. Status and cancel messages are answered locally (no extraction call) with a ref-aware reply and, for cancel, notify the shopkeeper. Other customer messages on confirmed/accepted orders that mention checkout changes use the extraction model with `previousCheckout` only, update the order, save new defaults, notify the shopkeeper and reply with updated details. Edits on a `priced` order update the order in place, keep the existing total, notify the shopkeeper and resend the updated details/bill; an invalid delivery time asks for clarification and leaves the old value. cancel/ack/short-circuit handling prevents stray LLM calls.
+- **Split-message race (#4)**: `processInboundWhatsAppMessage` serializes processing per normalized sender phone via `withConversationLock`, so two quick messages (for example item list then address/payment) run in order and merge into one order rather than racing into duplicates. Duplicate webhook `MessageSid` protection remains in the route.
+- **Address validity/defaults (#5)**: vague values (“home”, “ghar”, “same address”) use the saved address when one exists, otherwise trigger an address question; a partial correction such as “Flat 4B” merges with the saved full address. Customer address/payment defaults are saved only when an order is confirmed (or an explicit address/payment-only first message is received), not while a draft is incomplete. Reorder fallback and saved defaults are handled consistently.
+- **Payment/card guards (#6)**: `normalizePaymentMode` now maps only explicit COD/cash, UPI/pay now/pay before/online, and udhaar/khata/pay later; card/Visa/Master mentions and vague timing words (`after`, `before`, `later`) return `null`. `mentionsCardPayment` overrides a model misclassification, and the customer gets a localised “cards not supported, choose COD/UPI/Udhaar” clarification instead of silently storing cash/udhaar. Payment clarification combines with missing address/payment/details in the normal review reply.
+- **Truthful shopkeeper notifications (#7)**: `confirmDraftAndNotify` sends the shopkeeper notification first and records success/failure. The customer still receives the confirmed order (with `#REF` and full details), but if the shopkeeper message failed the header truthfully says the notification could not be sent / order is saved, rather than “sent to shopkeeper”.
+- **Reorder “same as last time” (#9)**: `findLastReorderableOrder` returns the latest `accepted`/`delivered` order for the customer (newest `created_at`). A reorder intent message rebuilds a new draft from those items without an extraction call, uses saved customer defaults (falling back to the previous order’s address/payment), resets delivery time to ASAP (`null`), and goes through the normal auto-confirm/review path; no previous order gets a localised “no previous order” reply. New orders are still allowed while older orders are `confirmed`/`accepted`.
+- **Delivery-time validation (#12)**: `validateDeliveryTime` accepts common English/Hinglish/Marathi/Devanagari phrases (minutes/hours, am/pm/baje, today/tomorrow/evening, weekdays, dates, relative terms); empty/`asap` maps to `null` (ASAP). Impossible or unclear values (for example “kabhi nahi”, “yesterday”, “someday”, “whenever”) are flagged invalid, not stored, and ask a localised clarification while blocking auto-confirm; a valid follow-up confirms.
+- **Rate limiting + local short-circuits (#16)**: before taking the lock, `countRecentWebhookEvents` counts inbound webhook events from the sender in the last 60s; more than 15 skips the message with no lock, model call or outgoing reply. Exactly 15 still processes. If counting fails it logs and continues (fail-open so legitimate messages are not blocked). Pure greetings/thanks/acks are answered with local templates without calling Sarvam: customer greeting prompts for items, thanks/ack keeps context; shopkeeper greeting/thanks lists pending orders (or says none are pending); priced-order ack/greeting replays the stored bill.
+- **Prompt/schema/repository updates**: `llm.ts` prompts cover card rejection, immediate checkout answers, address merging/saved defaults, ignoring `#REF`, the `previousCheckout`-only edit path, and `deliveryTime: null` for ASAP. `schemas.ts` truncates address (500) / time (160) and tightens payment normalisation. `webhook-events.ts` adds `countRecentWebhookEvents`. `orders.ts` adds expiry/FIFO/reorder/cancel/edit functions and removes `findConfirmedOrderForShop`; `customers.ts` keeps defaults update narrow. `db/index.ts` exports locks.
+- **Verification (27 Dec 2026, local)**:
+  - `pnpm typecheck` — passed.
+  - `pnpm lint` — 0 errors; 4 pre-existing warnings in untracked `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs`.
+  - `pnpm build` — passed (same routes as before; `/`, `/api/health`, `/api/webhooks/twilio`, metadata files).
+  - Pure assertions (`m2-tests.mjs`, temp harness): **67 passed**.
+  - Checkout mocked-service suite (`m4-checkout-test.mjs`, temp harness): **14 scenarios passed** (all prior checkout/repeat/voice scenarios still pass with the new guards).
+  - Stability mocked-service suite (`m4-stability-test.mjs`, temp harness): **15 scenarios passed** covering payment narrowing/delivery-time/address/reorder pure helpers; 60-minute draft expiry; 24-hour priced/confirmed expiry; FIFO pricing + `#REF` targeting + unknown ref; cancel/status after auto-confirm; confirmed checkout edits; price-order checkout edits; split-message lock serialization; vague/partial/address-only handling and defaults; card rejection; failed shopkeeper notification copy; “same as last time” reorder; invalid delivery time clarification; rate limit >15; threshold 15 still processes; pure greetings/thanks short-circuit.
+  - Real-Sarvam live LLM harness was last run for checkout extraction only (not rerun after the stability guards); live WhatsApp E2E remains blocked on applying `0003` + `0004`, Vercel redeploy and a second phone joining the Twilio Sandbox.
+- **Deferred audit items (not in this batch)**: #10 delivered/payment recording, #11 udhaar approval/khata, #13 LLM clarifying language, #14 message length/limits, #17 stored Hindi/Hinglish distinction, #19 item ambiguity/absurd quantity, #20 add-to-confirmed-order behaviour (new item messages still start a new order; edits cover address/payment/time), #21–#24 reliability/PII/tests-in-repo (test harnesses currently live in temp, not checked in).
+
+### 11. Documentation
 
 - `README.md`: problem statement, solution, differences, how it works, edge cases, Sarvam model usage, tech stack, Mermaid architecture and order-flow diagrams, data model, environment variables, project structure, getting started, deployment, privacy, testing and evaluation plan, roadmap, limitations.
 - `PROGRESS.md` (this file): current status snapshot and working context.
@@ -179,15 +247,16 @@ All components are server components (no client-side JS added), responsive at 39
 
 The public site, scaffold, Milestone 1 text-order flow, Milestone 2 pricing/total flow and Milestone 3 voice-note input (customer + shopkeeper) are in place. The README roadmap is the source of truth; highest-level gaps:
 
-1. **Live end-to-end verification and deploy** — M1 (`5bf6f53`), M2 (`d7e5cc4`) and M3 (`7f1e446`) are pushed to `main` and Vercel auto-deploys. Migrations `0001_init_schema.sql` and `0002_pricing_draft.sql` are still unapplied, and Supabase/Twilio/Sarvam env vars must be set in Vercel (local `.env` is populated, but verify `TWILIO_WHATSAPP_NUMBER` is WhatsApp-enabled; Twilio Sandbox sender is `whatsapp:+14155238886`). Apply migrations, configure production env vars and the Twilio webhook, then test live.
+1. **Live end-to-end verification and deploy** — `0001` and `0002` are applied; `0003_checkout_details.sql` and `0004_reliability.sql` are **not yet applied**, and the checkout/repeat-order + reliability batch is **uncommitted**. Commits `2302cd4` onward are not deploying on Vercel (site serves old cached HTML; `/demo.mp4` 404; no webhook on repo) — fix the Vercel Git connection and redeploy. Live customer-side WhatsApp testing is blocked because only shopkeeper `+918975555385` has joined the Twilio Sandbox; a second customer phone must send `join <code>` to `+14155238886`. Shopkeeper replies via Twilio Sandbox were verified earlier with sender `whatsapp:+14155238886`.
 2. **Outbound voice replies and translation** — inbound voice notes now work (Saaras v4), but Bulbul TTS replies, read-aloud totals and Mayura translation/transliteration are not wired yet; replies are text-only.
 3. **Photo orders** — wiring Sarvam Vision to extract handwritten lists and confirm them (photos/other non-audio media currently get a friendly unsupported reply).
-4. **Structured substitutions and order completion** — M2 marks unavailable items on the bill and excludes them from the total, but an old → new substitute proposal flow is not built; delivery/payment-mode recording (cash, UPI, udhaar) also remains to be wired.
+4. **Structured substitutions and order completion** — M2 marks unavailable items on the bill and excludes them from the total, but an old → new substitute flow is not built; orders capture a payment preference (`cash`/`upi`/`udhaar`) but marking an order `delivered` and recording the actual payment/khata entry is still to be wired.
 5. **Udhaar/khata persistence and queries** — schema and balance helper exist; DB operations and voice reminders are not wired.
 6. **Samvaad voice call fallback** (stretch) — not started.
 7. **Evaluation harness** — dataset starters and plan exist; runner and recorded metrics not built.
-8. **Demo video** — pending.
-9. **Copy refresh** — the landing CTA still says "the demo video and live link are on the way"; the live link is now up, so update that line when the demo video is ready (or sooner).
+8. **Demo video** — recorded at `public/demo.mp4` and embedded directly below the hero (committed `2302cd4`), but not live yet because Vercel is not deploying new commits.
+9. **Copy refresh** — check the landing CTA copy once deployment works ("demo video and live link are on the way" may be stale).
+10. **Deferred stability-audit items** — #10 delivered/payment recording, #11 udhaar approval/khata, #13 LLM clarifying language, #14 message length/limits, #17 stored Hindi/Hinglish distinction, #19 item ambiguity/absurd quantity, #20 add-to-confirmed-order behaviour, #21–#24 reliability/PII/tests-in-repo (see section 10).
 
 ## Environment variables
 
@@ -210,7 +279,7 @@ Set these in the Vercel project settings for production; keep local values in `.
 
 - Local `.env` (ignored) now contains Supabase, Sarvam and Twilio values (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`). Never commit it. The local `TWILIO_WHATSAPP_NUMBER` is set to a Twilio number that must be WhatsApp-enabled; if using the Twilio Sandbox, use its sender `whatsapp:+14155238886`.
 - `.env.example` now carries `SHOPKEEPER_PHONE=whatsapp:+918975555385` (kept per user decision and committed); swap back to a placeholder if the public template should not include a real number.
-- The Supabase tables do **not** exist yet (REST table checks returned `404 PGRST205`, and even the M1 migration is unapplied); apply `supabase/migrations/0001_init_schema.sql` followed by `supabase/migrations/0002_pricing_draft.sql` before live testing. `0002` adds `orders.pricing_draft`; without it pricing replies that need follow-ups will fail when saving the draft and `priceOrder` will fail when clearing/writing pricing state.
+- Supabase migrations `0001_init_schema.sql` and `0002_pricing_draft.sql` are **applied** (tables and `orders.pricing_draft` verified). `supabase/migrations/0003_checkout_details.sql` (customer address/payment defaults, order delivery address/time) and `0004_reliability.sql` (conversation locks + rate-limit index) are **not yet applied**; apply both in the Supabase SQL editor before live testing — otherwise inserts/updates referencing the new columns fail and the lock RPCs are missing.
 
 ## Commands and checks
 
@@ -223,15 +292,19 @@ pnpm build        # production build (cacheComponents enabled)
 pnpm start        # serve production build
 ```
 
-Last verified 26 Dec 2026 (Milestone 3 code, local):
+Last verified 27 Dec 2026 (checkout + repeat-order flow + reliability/stability batch, local):
 
 - `pnpm typecheck` — passed.
 - `pnpm lint` — 0 errors; 4 warnings in `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` (untracked tooling file, not part of the app, pre-existing baseline).
 - `pnpm build` — passed; routes generated: `/`, `/_not-found`, `/api/health`, `/api/webhooks/twilio`, `/apple-icon.png`, `/icon.svg`, `/manifest.webmanifest`, `/opengraph-image.png`, `/robots.txt`, `/sitemap.xml`.
-- Pure helper checks (temp Node script, no DB/network): **67 assertions passed** — voice media detection, STT filename mapping, transcript normalisation, spoken-language detection, voice retry/unsupported copy, pricing schema validation, partial-draft merging, price/total arithmetic resolution, pricing classification, bill/shopkeeper notifications, language-neutral acknowledgements and state transitions.
-- Mocked-DB/Twilio/Sarvam service scenarios (temp Node harness with module loader): **31 scenarios passed** — M3 full voice flow (customer voice order → confirm → shopkeeper voice pricing → customer voice acceptance), spoken Marathi/English language codes, empty voice transcript, transcription/download failure fallbacks, uppercase/parameterised audio types and mp3 filenames, plus all M2 pricing scenarios and M1 draft regressions (clarification loop, fallback question, greeting/photo/empty, draft edit/cancel/fresh order, language replies, notification independence).
-- Live webhook/E2E not yet tested: requires applied Supabase migrations (`0001` + `0002`) + Sarvam/Twilio env keys configured in Vercel/local runtime.
-- Earlier live checks (before M1, deploy `b55dcfa`): `/api/health` `200`, invalid Twilio signature `401`, site endpoints live on `https://sarvdukaan.saibende.in`.
+- Pure helper assertions (`m2-tests.mjs`, temp Node script, no DB/network): **67 passed** (pricing/voice/state helpers).
+- Mocked-DB/Twilio/Sarvam checkout suite (`m4-checkout-test.mjs`, temp Node harness): **14 scenarios passed** — payment normalisation (updated for narrowed rules), first order asks items + address + payment in one reply then confirms on message 2, one-message full checkout auto-confirm, repeat order after `accepted` auto-confirms in one message with saved address/payment and ASAP delivery time, new order while previous `confirmed`, checkout-only draft follow-up, combined item question + checkout checklist, accepted-order greeting status, draft cancel, Hindi checkout copy, saved address reuse, voice-note order with full checkout, priced bill/reject/reprice/accept including delivery details, greeting prompt.
+- Mocked stability suite (`m4-stability-test.mjs`, temp Node harness): **15 scenarios passed** — pure guards (payment narrowing, delivery-time validation, address sanitisation, reorder intent), stale draft expiry, stale priced/confirmed expiry, FIFO + `#REF` pricing, cancel/status after auto-confirm, confirmed checkout edits, priced-order checkout edits, split-message lock serialisation, vague/partial/address-only handling and defaults, card rejection, truthful failed-notification copy, “same as last time” reorder, invalid delivery time clarification, rate limit >15, threshold 15 still processes, pure greeting/thanks short-circuit.
+- Total mocked service scenarios: **29 passed across two suites** (14 checkout + 15 stability).
+- Real-Sarvam live LLM harness (temp, mocked DB/Twilio, real 105B extraction via local `.env`): last run for checkout extraction — 2-turn order confirmed on turn 2 with address/COD/time; single-message full checkout confirmed; "pay later" → `udhaar`; delivery time phrase captured. Not rerun after the stability guards.
+- Older `m2-service-test.mjs` (31 scenarios) predates auto-confirm and is obsolete; not part of current verification.
+- Live webhook/E2E: `0001` + `0002` applied; shopkeeper reply path verified via Twilio Sandbox earlier. Customer-side live E2E still blocked on (a) applying `0003` + `0004`, (b) a second phone joining the Twilio Sandbox, (c) deploying the new commits (Vercel Git connection issue).
+- Earlier live checks (deploy `b55dcfa`): `/api/health` `200`, invalid Twilio signature `401`; `2302cd4` is pushed but not deployed (`/demo.mp4` 404, old HTML served).
 
 ## Working conventions and gotchas
 
@@ -243,8 +316,10 @@ Last verified 26 Dec 2026 (Milestone 3 code, local):
   - File-based metadata (`opengraph-image.png`, `icon.svg`, etc.) supplies images automatically; leave `openGraph.images` / `twitter.images` unset in layout metadata so they inherit.
   - The webhook uses `after()` from `next/server` (after the empty TwiML response) for slow processing; `export const maxDuration = 60` gives the LLM reply time to finish. Call `after()` before returning.
 - **Database writes use the server-only Supabase admin client** (`createSupabaseAdminClient` via `SUPABASE_SECRET_KEY`), never a browser client. PostgREST has no multi-statement transaction, so draft item replacement uses insert-new → update-order → delete-old with compensating cleanups; keep that pattern when adding writes.
-- **Do not apply/re-run a migration blindly once applied**; as of 26 Dec 2026 both `0001_init_schema.sql` and `0002_pricing_draft.sql` are still unapplied. New schema changes go in a new migration.
-- **Pricing invariants (Milestone 2)**: the shopkeeper must state the final total — the model never computes or invents it. Item prices are per ordered unit; unavailable items are excluded from the subtotal; an unstated delivery charge is derived deterministically as `total − subtotal`; arithmetic mismatches block the bill and ask the shopkeeper. Partial replies live in `orders.pricing_draft` and are cleared on pricing/reopen/cancel. Pricing replies work from text or voice-note transcripts.
+- **Do not apply/re-run a migration blindly once applied**; as of 27 Dec 2026 `0001_init_schema.sql` and `0002_pricing_draft.sql` are applied, and `0003_checkout_details.sql` + `0004_reliability.sql` are the pending migrations (run both once in order in the Supabase SQL editor). New schema changes go in a new migration.
+- **Checkout/repeat-order invariants**: a customer message with new items starts a new order even while older orders are `confirmed`/`accepted`; only `draft` and `priced` orders lock the conversation to that order. An order is auto-confirmed when items are clear and both a delivery address and payment mode are known (stated now or saved on `customers`); missing details are asked together in one reply. Delivery time is optional and displayed as ASAP when unset. Payment modes are `cash` (COD), `upi` (pay now/before) and `udhaar` (pay later/khata); cards are unsupported and vague timing words must not map to a mode. Customer defaults are saved only on confirmation or an address/payment-only first message. "Same as last time" rebuilds the latest accepted/delivered order without an extraction call and resets delivery time to ASAP.
+- **Reliability invariants (stability batch)**: messages are rate-limited to 15/min per phone before locking (fail-open if counting fails), then serialised per normalized phone by `withConversationLock` (90s TTL, 25s wait). Drafts expire after 60 minutes and confirmed/priced orders after 24 hours. Confirmed orders are priced FIFO unless the shopkeeper includes a valid `#REF`; customer/shop messages carry short refs derived from order ids. Confirmed/priced/accepted orders can be cancelled or have address/payment/time edited; priced edits keep the existing total and notify the shopkeeper. Vague addresses fall back to saved defaults, partial flat/house corrections merge, cards are rejected, invalid delivery times are clarified and block auto-confirm. Customer order notifications must stay truthful when the shopkeeper send fails.
+- **Pricing invariants (Milestone 2 + FIFO update)**: the shopkeeper must state the final total — the model never computes or invents it. Item prices are per ordered unit; unavailable items are excluded from the subtotal; an unstated delivery charge is derived deterministically as `total − subtotal`; arithmetic mismatches block the bill and ask the shopkeeper. Partial replies live in `orders.pricing_draft` and are cleared on pricing/reopen/cancel. Pricing replies work from text or voice-note transcripts. A shopkeeper reply without `#REF` targets the oldest `confirmed` order; unknown refs do not call the pricing model.
 - **Voice-note invariants (Milestone 3)**: only `audio/*` attachments are transcribed, with Saaras v4 `mode: "codemix"` and automatic language detection; the transcript feeds the existing order/pricing flows. Empty transcripts, STT/download failures and over-30-second audio get a localised retry prompt without changing order state. Audio is never persisted; photos and other non-audio media still get the unsupported reply, and replies remain text-only until M4 (Bulbul).
 - **Windows / PowerShell** is the development shell. Git may warn about LF → CRLF conversion; harmless. pnpm writes progress to stderr.
 - **`AGENTS.md`** at the repo root is generated by `next dev` and is intentionally left untracked; do not include it in commits.
@@ -274,14 +349,16 @@ src/
    ├─ env.ts                             Server env accessors (incl. optional SHOP_NAME)
    ├─ phone.ts                           WhatsApp phone normalisation
    ├─ site.ts                            SITE_URL / metadata constants
-   ├─ db/                                client, types, shops, customers, orders, webhook-events
+   ├─ db/                                client, types, shops, customers, orders, locks, webhook-events
    ├─ orders/                            types, state, khata, schemas, pricing,
-   │                                     voice, conversation, service
+   │                                     voice, guards, conversation, service
    ├─ sarvam/                            client, stt, llm, translate, tts, vision
    ├─ supabase/                          admin + browser clients
    └─ twilio/                            client, media download, inbound parser, verify
 supabase/migrations/0001_init_schema.sql
 supabase/migrations/0002_pricing_draft.sql
+supabase/migrations/0003_checkout_details.sql
+supabase/migrations/0004_reliability.sql
 evals/                                   README + sample cases
 ```
 
@@ -295,16 +372,27 @@ evals/                                   README + sample cases
 | `5bf6f53` | feat: WhatsApp text order pipeline (Milestone 1) — committed and pushed to `origin/main` |
 | `d7e5cc4` | feat: shopkeeper pricing and total confirmation (Milestone 2) — committed and pushed to `origin/main` |
 | `7f1e446` | feat: voice-note orders with Saaras v4 (Milestone 3) — committed and pushed to `origin/main` |
+| `4cc034a` | docs: record Milestone 3 commit — committed and pushed to `origin/main` |
+| `2302cd4` | feat: add landing problem section, demo video below hero, and README update — committed and pushed to `origin/main`; ⚠️ not yet deployed by Vercel |
 
-Working tree state: Milestone 3 (including the `.env.example` phone edit per user decision) is committed and pushed. Generated `AGENTS.md` remains untracked and must not be committed. Ask before further commits, pushes or deploys.
+Working tree state: last commit `2302cd4` (landing problem section, demo video below hero with `public/demo.mp4`, README update) is pushed. Uncommitted work in progress: checkout details + repeat ordering and the reliability/stability batch — modified `src/lib/db/{customers,index,orders,types,webhook-events}.ts`, new `src/lib/db/locks.ts`, modified `src/lib/orders/{conversation,schemas,service,types}.ts`, new `src/lib/orders/guards.ts`, modified `src/lib/sarvam/llm.ts`, new `supabase/migrations/0003_checkout_details.sql` and `0004_reliability.sql`, plus README/PROGRESS updates. Generated `AGENTS.md` remains untracked and must not be committed. Ask before commits, pushes or deploys.
 
 ## How to resume
 
 1. Read `README.md` (product, architecture, data model, roadmap) and this file.
-2. **Before live testing**: apply `supabase/migrations/0001_init_schema.sql` then `supabase/migrations/0002_pricing_draft.sql` in the Supabase SQL editor/CLI (tables didn't exist before; `0001` includes `pending_questions` + `position`, `0002` adds `orders.pricing_draft`). Local `.env` (ignored) already has Supabase, Sarvam and Twilio values; verify `TWILIO_WHATSAPP_NUMBER` is a WhatsApp-enabled sender (Sandbox default `whatsapp:+14155238886`) and `SHOPKEEPER_PHONE` matches the shopkeeper test phone (optional `SHOP_NAME`). Join the Twilio Sandbox from both phones so customer and shopkeeper messages can be delivered.
-3. Run `pnpm typecheck`, `pnpm lint`, `pnpm build`; then `pnpm dev` and expose via HTTPS tunnel (or test on Vercel after deploy). Set the Twilio Sandbox inbound URL to `https://<host>/api/webhooks/twilio`.
-   - M1 path: "Bhaiya, dedh kilo atta aur ek Parle-G" → item list → reply "haan" → customer confirmation + shopkeeper new-order message; test unclear "2 atta" → question → "2 kilo" → list → confirm; test edit/cancel; test duplicate `MessageSid` (still one order).
-   - M2 path: shopkeeper replies by text with availability/prices/delivery/total for the latest confirmed order → customer gets an itemised bill → customer replies "haan" (accepted) or "total galat hai" (back to shopkeeper for repricing) or "cancel". Also test partial pricing follow-up, unavailable item, arithmetic mismatch and reprice.
-   - M3 path: customer sends a Hinglish/Hindi/Marathi/English voice note → transcribed order list reply → confirm by voice or text → shopkeeper replies by voice note with availability/prices/delivery/total → customer gets the itemised bill → customer accepts/rejects by voice. Test empty/too-long/unclear voice note → friendly retry with order unchanged; test a photo still gets the unsupported reply.
-4. Milestone 3 is committed and pushed (`7f1e446`). Add the env vars (Supabase, Sarvam, Twilio, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`) in Vercel for production, and apply the two migrations. Decide later whether to replace the real-looking `SHOPKEEPER_PHONE` in `.env.example` with a generic placeholder.
-5. Next implementation focus: M4 outbound voice replies (Bulbul v4 Flash, OGG/Opus), read-aloud total and Mayura translation/transliteration; then M5 photo orders (Sarvam Vision), khata persistence/reminders, structured substitutions/payment recording, evals and demo video.
+2. **Before live testing the new flows**: apply `supabase/migrations/0003_checkout_details.sql` then `0004_reliability.sql` in the Supabase SQL editor/CLI (`0001` and `0002` are already applied). Local `.env` (ignored) already has Supabase, Sarvam and Twilio values; `TWILIO_WHATSAPP_NUMBER=whatsapp:+14155238886` (Sandbox sender), `SHOPKEEPER_PHONE=whatsapp:+918975555385`. Only the shopkeeper phone has joined the Sandbox so far — join from a second customer phone (send `join <code>` to `+14155238886` on WhatsApp) to test the customer side live.
+3. **Fix Vercel deployment**: live site is serving old cached HTML and `/demo.mp4` is 404 even though `2302cd4` is pushed to GitHub; repo has no webhooks and commit has no Vercel deployment/status. Reconnect the Vercel project to `SaiBende/SarvDukaan` (`main`) or trigger a redeploy in the Vercel Dashboard, then verify `/demo.mp4` and the video section. Until then, new commits will not go live.
+4. Review and commit the checkout/repeat-order flow + reliability batch + migrations `0003`/`0004` + README/PROGRESS (ask user first; exclude untracked `AGENTS.md`, never commit `.env`). Local checks already pass (`pnpm typecheck`, `pnpm lint`, `pnpm build`, 67 pure assertions, 14 checkout scenarios, 15 stability scenarios); rerun them after any further edits.
+5. Live test paths once deployed with `0003` + `0004` applied:
+   - New customer, 2-message order: "Bhaiya 2 kilo atta aur ek Parle-G" → bot shows items and asks address + payment (+ optional delivery time) in one reply → send "Flat 302, Green Residency, Kothrud, Pune 411038. COD. 7 baje tak." → order auto-confirms, customer gets confirmation with `#REF` and details, shopkeeper gets order with address/payment/time.
+   - One-message order with full details → immediate confirmation.
+   - Repeat order: while the previous order is `accepted` or `confirmed`, send just "1 litre doodh bhej do" → new order auto-confirms using saved address/payment, delivery time ASAP.
+   - Two quick split messages from the same phone ("2 kg atta aur 1 Parle-G" then "Flat 302..., COD") → one confirmed order, not duplicates.
+   - Two confirmed orders pending: shopkeeper gets pending `#REF` list; a plain pricing reply prices the oldest; `#REF2 ...` targets the second order.
+   - After auto-confirm: send "status", "cancel karo", "address change karo: ...", "payment UPI kar do" or "delivery time 8 pm kar do" → handled locally/updated and shopkeeper notified; priced-order edits keep the existing total.
+   - Card ("card se pay karunga") or vague address ("ghar bhejna" with no saved address) or impossible delivery time ("kabhi nahi") → localised clarification; nothing invalid stored.
+   - After an accepted/delivered order, send "same as last time" → new confirmed order rebuilt from the last order without re-typing items; delivery time ASAP.
+   - Shopkeeper replies with availability/prices/total → customer bill includes `#REF`, address/payment/time; accept/reject/cancel as before.
+   - Voice note with items + address + COD → confirms from the transcript.
+6. Open clarifications for the user: what "time to deliver too free for some time etc." means (per-order delivery-time preference vs shop-level free-delivery time window), and whether to keep the real-looking `SHOPKEEPER_PHONE` in `.env.example`.
+7. Next implementation focus: fix deploy + live test; then deferred stability-audit items (#10 delivered/payment recording, #11 udhaar/khata, #13 LLM clarifying language, #14 message length/limits, #17 Hindi/Hinglish language distinction, #19 item ambiguity/absurd quantity, #20 add-to-confirmed-order flow, #21–#24 reliability/PII/tests-in-repo); then M4 outbound voice replies (Bulbul v4 Flash, OGG/Opus), read-aloud total and Mayura translation/transliteration; then M5 photo orders (Sarvam Vision), khata persistence/reminders, structured substitutions, evals.
