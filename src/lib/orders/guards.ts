@@ -1,4 +1,4 @@
-import { normalizePaymentMode } from "./schemas";
+import { normalizePaymentMode, type OrderItemDraft } from "./schemas";
 
 /** Short, human-friendly order reference shown in customer and shopkeeper messages. */
 export function orderRef(orderId: string): string {
@@ -164,4 +164,363 @@ export function isReorderIntent(text: string): boolean {
 
 export function normalizeDeliveryAddressText(value: string): string {
   return value.replace(/\s+/g, " ").trim();
+}
+
+const EXPLICIT_NEW_ORDER_PATTERNS = [
+  /\b(?:new|another|separate|different|second|next)\s+order\b/i,
+  /\b(?:naya|nayi|alag|doosra|dusra|dusri|dusre)\s+order\b/i,
+  /\b(?:ek\s+aur|one\s+more)\s+order\b/i,
+  /(?:नया|नई|अलग|दूसरा|दूसरी|नवीन|वेगळी|वेगळा)\s*ऑर्डर/u,
+  /ऑर्डर\s*(?:अलग|वेगळी)/u,
+];
+
+/**
+ * True when a customer explicitly asks for a separate new order while an
+ * earlier confirmed order is still waiting for the shopkeeper. Without this
+ * marker, item messages on a confirmed order add to that order instead.
+ */
+export function isExplicitNewOrderIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  return EXPLICIT_NEW_ORDER_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+const VAGUE_ITEM_NAMES = new Set([
+  "item",
+  "items",
+  "something",
+  "anything",
+  "stuff",
+  "things",
+  "thing",
+  "saman",
+  "saaman",
+  "samman",
+  "kuch",
+  "kuchh",
+  "grocery",
+  "groceries",
+  "order",
+  "list",
+  "cheez",
+  "cheeze",
+  "cheezen",
+  "chiz",
+  "vastu",
+  "वस्तू",
+  "सामान",
+  "कुछ",
+  "आइटम",
+  "ऑर्डर",
+  "वस्तु",
+  "चीज़",
+  "चीज",
+  "चीजें",
+  "माल",
+]);
+
+function normalizeItemName(name: string): string {
+  return name
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[.,!?;:'"“”‘’()\-–—]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function looksLikeOnlyQuantity(name: string): boolean {
+  const normalized = normalizeItemName(name);
+  if (!normalized) return true;
+  return /^(?:\d+(?:\.\d+)?\s*)?(?:kg|kgs|kilo|kilos|g|gm|gram|grams|litre|liter|ltr|l|ml|packet|packets|pack|piece|pieces|pcs|dozen)?$/i.test(
+    normalized,
+  );
+}
+
+function isAmbiguousItemName(name: string): boolean {
+  const normalized = normalizeItemName(name);
+  if (!normalized || normalized.length < 2) return true;
+  if (VAGUE_ITEM_NAMES.has(normalized)) return true;
+  return looksLikeOnlyQuantity(normalized);
+}
+
+const WEIGHT_VOLUME_UNITS = new Set([
+  "kg",
+  "kgs",
+  "kilo",
+  "kilos",
+  "kilogram",
+  "kilograms",
+  "litre",
+  "liter",
+  "litres",
+  "liters",
+  "ltr",
+  "l",
+]);
+const SMALL_WEIGHT_VOLUME_UNITS = new Set([
+  "g",
+  "gm",
+  "gms",
+  "gram",
+  "grams",
+  "ml",
+  "millilitre",
+  "milliliter",
+  "millilitres",
+  "milliliters",
+]);
+const COUNT_UNITS = new Set([
+  "packet",
+  "packets",
+  "pack",
+  "packs",
+  "piece",
+  "pieces",
+  "pc",
+  "pcs",
+  "dozen",
+  "dozens",
+  "bottle",
+  "bottles",
+  "box",
+  "boxes",
+  "bar",
+  "bars",
+  "sachet",
+  "sachets",
+  "pouch",
+  "pouches",
+  "tube",
+  "tubes",
+  "tin",
+  "tins",
+  "can",
+  "cans",
+  "biscuit",
+  "biscuits",
+  "soap",
+  "soaps",
+  "egg",
+  "eggs",
+  "bunch",
+  "bunches",
+]);
+
+const MAX_WEIGHT_VOLUME_QUANTITY = 100;
+const MAX_SMALL_WEIGHT_VOLUME_QUANTITY = 100_000;
+const MAX_COUNT_QUANTITY = 500;
+const MAX_UNKNOWN_UNIT_QUANTITY = 1_000;
+
+function isAbsurdQuantity(quantity: number, unit: string | null): boolean {
+  if (!Number.isFinite(quantity) || quantity <= 0) return true;
+  const normalizedUnit = (unit ?? "").trim().toLowerCase();
+  if (WEIGHT_VOLUME_UNITS.has(normalizedUnit)) {
+    return quantity > MAX_WEIGHT_VOLUME_QUANTITY;
+  }
+  if (SMALL_WEIGHT_VOLUME_UNITS.has(normalizedUnit)) {
+    return quantity > MAX_SMALL_WEIGHT_VOLUME_QUANTITY;
+  }
+  if (COUNT_UNITS.has(normalizedUnit)) {
+    return quantity > MAX_COUNT_QUANTITY;
+  }
+  return quantity > MAX_UNKNOWN_UNIT_QUANTITY;
+}
+
+export type ItemGuardIssue =
+  | { kind: "ambiguous_item"; name: string }
+  | { kind: "absurd_quantity"; name: string; quantity: number; unit: string | null };
+
+export type GuardableOrderItem = Pick<OrderItemDraft, "name" | "quantity" | "unit">;
+
+/**
+ * Deterministic guards for item extraction mistakes the model can make:
+ * vague item names ("saman", "kuch") and implausibly large quantities.
+ * These block confirmation and become localised clarifying questions.
+ */
+export function findItemIssues(items: readonly GuardableOrderItem[]): ItemGuardIssue[] {
+  const issues: ItemGuardIssue[] = [];
+  for (const item of items) {
+    const name = item.name.trim();
+    if (isAmbiguousItemName(name)) {
+      issues.push({ kind: "ambiguous_item", name });
+    }
+    if (item.quantity !== null && isAbsurdQuantity(item.quantity, item.unit)) {
+      issues.push({
+        kind: "absurd_quantity",
+        name,
+        quantity: item.quantity,
+        unit: item.unit,
+      });
+    }
+  }
+  return issues;
+}
+
+export type ShopkeeperAction =
+  | "approve_udhaar"
+  | "reject_udhaar"
+  | "deliver"
+  | "record_payment";
+
+export interface ShopkeeperCommand {
+  actions: ShopkeeperAction[];
+  ref: string | null;
+}
+
+// "udhaar" + a request to approve in Hindi/Marathi.
+const APPROVE_UDHAAR_RE =
+  /\b(?:approve|approved|approval)\b|\b(?:udhaar|udhar|khata)\s+(?:ok|okay|theek|thik|haan|han|yes|chalega|done)\b|उधार(?:ी)?\s*(?:ठीक|हाँ|हां|होय|मंजूर|स्वीकार)|(?:मंजूर|स्वीकार)/iu;
+const REJECT_UDHAAR_RE =
+  /\b(?:reject|rejected|decline|declined)\b|\b(?:udhaar|udhar|khata)\s+(?:nahi|nahin|na|cancel)\b|\b(?:nahi|nahin|na|cancel|reject)\s+(?:udhaar|udhar|khata)\b|उधार(?:ी)?\s*(?:नहीं|ना|नको|नकार|अस्वीकार|रद्द|नाही|नामंजूर)|(?:नाकार|नामंजूर|अस्वीकार)/iu;
+const DELIVERED_RE =
+  /\bdeliver(?:ed)?\b|\bdelivery\s+(?:done|complete|completed|ho\s+gayi|ho\s+gaya|kar\s+diya|kar\s+di)\b|डिलीवर|पहुंचा|पहुँचा|पहोचव|पोहोचव|पोहोचले|पोहोचली/iu;
+const PAYMENT_RE =
+  /\b(?:paid|payment\s+(?:received|recieved|done|complete|completed|mil\s+gaya|mil\s+gayi|ho\s+gaya|ho\s+gayi)|received\s+payment|cash\s+received|upi\s+received|paisa\s+mil\s+gaya|paise\s+mil\s+gaye|paisa\s+aa\s+gaya|paise\s+aa\s+gaye)\b|पेमेंट\s*(?:मिल|हो\s*गया|हो\s*गई)|भुगतान\s*(?:मिल|हो\s*गया|हो\s*गई)|पैसे\s*(?:मिल|आ)\s*गए|पैसे\s*मिळाले|पेमेंट\s*मिळाले/iu;
+
+/**
+ * Parses short, explicit shopkeeper commands for delivery, payment and
+ * udhaar approval. Pricing replies like "atta nahi hai, total 250" do not
+ * match because commands require explicit action words.
+ */
+export function parseShopkeeperCommand(text: string): ShopkeeperCommand | null {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+
+  const actions: ShopkeeperAction[] = [];
+  const reject = REJECT_UDHAAR_RE.test(trimmed);
+  const approve = !reject && APPROVE_UDHAAR_RE.test(trimmed);
+  if (reject) actions.push("reject_udhaar");
+  if (approve) actions.push("approve_udhaar");
+  if (DELIVERED_RE.test(trimmed)) actions.push("deliver");
+  if (PAYMENT_RE.test(trimmed)) actions.push("record_payment");
+
+  if (actions.length === 0) return null;
+  return { actions, ref: extractOrderRef(trimmed) };
+}
+
+const KHATA_QUERY_WORDS =
+  "kitna|kitne|kitni|balance|baki|baaki|bakaya|due|dikhao|dikha|batao|bata|bataiye|show|check|total|open|pending|kya";
+const KHATA_QUERY_WORDS_DEVA =
+  "कितन|किती|बाकी|बकाया|शिल्लक|बताइए|बताओ|बतावा|दिखाइए|दिखाओ";
+
+const KHATA_INTENT_PATTERNS = [
+  // Bare "khata?" or "mera khata batao".
+  /^(?:(?:mera|meri|my)\s+)?(?:khata|khatha|khatabook)(?:\s+(?:hai|batao|bata|dikhao|check|please|pls))?\s*[?.!]?$/i,
+  new RegExp(
+    `\\b(?:khata|khatha|khatabook|udhaar|udhar)\\b.{0,28}\\b(?:${KHATA_QUERY_WORDS})\\b`,
+    "i",
+  ),
+  new RegExp(
+    `\\b(?:${KHATA_QUERY_WORDS})\\b.{0,28}\\b(?:khata|khatha|khatabook|udhaar|udhar)\\b`,
+    "i",
+  ),
+  /\b(?:udhaar|udhar)\b.{0,24}\b(?:kitna|kitne|kitni|balance|baki|baaki|bakaya|due|total)\b/i,
+  /^(?:(?:mera|meri|my)\s+)?(?:udhaar|udhar)(?:\s+(?:kitna|kitne|balance|baki|baaki))?\s*[?.!]?$/i,
+  new RegExp(
+    `(?:खाता|खाते|खातं|बकाया|उधारी|उधार).{0,20}(?:${KHATA_QUERY_WORDS_DEVA})`,
+    "u",
+  ),
+  new RegExp(
+    `(?:${KHATA_QUERY_WORDS_DEVA}).{0,20}(?:खाता|खाते|खातं|उधारी|उधार)`,
+    "u",
+  ),
+];
+
+/**
+ * True when a customer is asking for their outstanding khata/udhaar balance.
+ * Order messages like "2 kg atta khata pe" are deliberately not matched.
+ */
+export function isKhataIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  return KHATA_INTENT_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+const EXPLICIT_KHATA_QUERY_RE = new RegExp(
+  `\\b(?:kitna|kitne|kitni|balance|baki|baaki|bakaya|due|dikhao|dikha|batao|bata|bataiye|show|check|total)\\b|(?:कितन|किती|बाकी|बकाया|शिल्लक|बताइए|बताओ|बतावा|दिखाइए|दिखाओ)`,
+  "iu",
+);
+
+/**
+ * True when the message explicitly asks how much is owed, as opposed to a
+ * bare "khata"/"udhaar" reply that may just be answering the payment prompt.
+ */
+export function isKhataBalanceQuery(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  return isKhataIntent(trimmed) && EXPLICIT_KHATA_QUERY_RE.test(trimmed);
+}
+
+export interface ExistingOrderItemForMerge {
+  id: string;
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+}
+
+export interface MergedAddedOrderItems {
+  /** Existing item rows whose quantity should be increased. */
+  updates: Array<{ id: string; quantity: number }>;
+  /** New item rows to append to the order. */
+  inserts: OrderItemDraft[];
+}
+
+function itemMergeKey(name: string, unit: string | null): string {
+  const normalizedUnit = (unit ?? "").trim().toLowerCase();
+  return `${normalizeItemName(name)}|${normalizedUnit}`;
+}
+
+function roundQuantity(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Merges items the customer adds to an existing confirmed order. Items with
+ * the same name and unit have quantities summed; other items are appended.
+ * Items without a quantity are always kept as separate lines.
+ */
+export function mergeAddedOrderItems(
+  existing: readonly ExistingOrderItemForMerge[],
+  additions: readonly OrderItemDraft[],
+): MergedAddedOrderItems {
+  const working = existing.map((item) => ({
+    id: item.id,
+    key: itemMergeKey(item.name, item.unit),
+    quantity: item.quantity,
+  }));
+  const updates = new Map<string, number>();
+  const inserts: OrderItemDraft[] = [];
+
+  for (const addition of additions) {
+    const key = itemMergeKey(addition.name, addition.unit);
+    if (addition.quantity !== null) {
+      const existingMatch = working.find(
+        (item) => item.key === key && item.quantity !== null,
+      );
+      if (existingMatch && existingMatch.quantity !== null) {
+        const next = roundQuantity(existingMatch.quantity + addition.quantity);
+        existingMatch.quantity = next;
+        updates.set(existingMatch.id, next);
+        continue;
+      }
+
+      const insertMatch = inserts.find(
+        (item) => itemMergeKey(item.name, item.unit) === key && item.quantity !== null,
+      );
+      if (insertMatch && insertMatch.quantity !== null) {
+        inserts[inserts.indexOf(insertMatch)] = {
+          ...insertMatch,
+          quantity: roundQuantity(insertMatch.quantity + addition.quantity),
+        };
+        continue;
+      }
+    }
+
+    inserts.push({ ...addition });
+  }
+
+  return {
+    updates: [...updates.entries()].map(([id, quantity]) => ({ id, quantity })),
+    inserts,
+  };
 }

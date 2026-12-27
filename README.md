@@ -4,7 +4,7 @@
 
 A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon) (Dec 25–30, 2026). Track: Open Initiative.
 
-> **Status:** in development. Milestone 1 (WhatsApp text ordering), Milestone 2 (shopkeeper pricing and total confirmation) and Milestone 3 (customer and shopkeeper voice-note orders with Saaras v4) are implemented in the codebase, along with checkout details (delivery address, payment preference and delivery time), one-message repeat/reorder, and operational safety guards (expiry, per-phone message locking, rate limiting, order references and post-confirmation edits). Live WhatsApp end-to-end verification and the remaining voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
+> **Status:** in development. Milestone 1 (WhatsApp text ordering), Milestone 2 (shopkeeper pricing and total confirmation) and Milestone 3 (customer and shopkeeper voice-note orders with Saaras v4) are implemented in the codebase, along with checkout details (delivery address, payment preference and delivery time), one-message repeat/reorder, add-to-confirmed-order handling, shopkeeper delivery/payment recording, udhaar approval with khata balance, and reliability/privacy guards (expiry, per-phone locking, rate limiting, order references, length limits, timeouts and webhook PII minimisation). Live WhatsApp end-to-end verification and the remaining voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
 
 ## Problem statement
 
@@ -55,7 +55,7 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 3. As soon as the items and required checkout details are complete, the order is confirmed and sent to the shopkeeper automatically — a typical order takes 1–2 customer messages. The customer's address and payment preference are saved for next time.
 4. The shopkeeper gets the items, delivery address, payment preference and delivery time, and replies by text or voice note with availability, prices and the total, including any delivery charge.
 5. The customer sees an itemised bill (with payment and delivery details), then confirms the total, rejects it (so the shopkeeper can re-enter it) or cancels.
-6. The shop delivers and payment (cash, UPI or udhaar) is handled. A customer can place another order at any time, even while an earlier order is awaiting the shopkeeper or out for delivery.
+6. The shopkeeper marks the order delivered and records the payment (`delivered #REF`, `paid #REF`). For udhaar orders, the shopkeeper approves or rejects the credit before delivery (`approve #REF` / `reject #REF`); approved udhaar is added to the customer's khata and a later repayment clears the balance. A customer can ask for their khata balance, add more items while a confirmed order has not been priced yet, or place another order at any time, even while an earlier order is awaiting the shopkeeper or out for delivery.
 
 ## Handling real-world cases
 
@@ -63,12 +63,14 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 
 | Situation | What happens |
 |---|---|
-| Item or quantity is unclear | The bot asks one short clarifying question in the same reply as any missing checkout details |
+| Item or quantity is unclear | The bot asks one short clarifying question in the same reply as any missing checkout details; model questions in another language or script are replaced with a localised question |
+| Item name is vague or quantity is implausible | Vague names ("saman", "kuch") and absurd quantities (for example 200 kg atta) block confirmation and get a localised clarification instead |
 | Delivery address or payment is missing | The bot asks for the address and payment choice (COD / UPI / Udhaar) together in one message; a delivery time can be added and defaults to ASAP |
 | Address is vague or partial | "Home", "ghar" or "same address" uses the saved address when one exists, otherwise asks for the full address; a partial correction like "Flat 4B" merges with the saved full address |
 | Payment is a card | Cards are not supported; the bot asks the customer to choose COD, UPI or Udhaar and never stores a card (or an unclear timing word like "later") as cash or udhaar |
 | Delivery time is unclear or impossible | The bot asks for a valid time (for example "30 minutes", "7 pm" or "tomorrow morning") instead of storing nonsense; leaving it out means ASAP |
 | Customer orders again | Saved address and payment let a repeat customer order in one message; a new order can start even while an earlier order is in progress |
+| Customer adds items while an order awaits pricing | New item messages add to that confirmed order (matching items sum quantities, capped at 25 lines); saying "new order" or messaging after the order is accepted starts a separate order |
 | Customer says "same as last time" | A new order is rebuilt from the latest accepted/delivered order with saved/last address and payment, and delivery time reset to ASAP |
 | Customer sends two quick messages | Messages from one phone are serialised, so split item and checkout messages merge into one order instead of racing into duplicates |
 | Customer abandons a draft | Drafts expire after 60 minutes, so the next message starts a fresh order instead of reviving stale items |
@@ -79,7 +81,9 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 | Total looks wrong | The customer rejects the total and the shopkeeper re-enters it |
 | Shopkeeper notification fails | The customer is told the order is saved but the shopkeeper notification did not go through, instead of being falsely told it was sent |
 | Someone floods the bot | More than 15 messages per minute from one phone are skipped before any model call; simple greetings and thanks are answered without a model call |
-| Customer wants udhaar | The shopkeeper marks the order as udhaar; an entry is added to the khata with a running balance |
+| Customer wants udhaar | The udhaar order waits for the shopkeeper's approval; approved udhaar adds an entry to the khata, rejected udhaar asks the customer to choose COD or UPI, and `delivered`/`paid` commands record completion and repayment |
+| Customer asks for khata balance | A message like "mera khata kitna hai" gets the running balance (udhaar minus repayments), even while a draft is open, without calling the model |
+| Shopkeeper sends a long reply | Long outbound messages are split into ordered WhatsApp-sized chunks; inbound text, media and model calls have hard caps and timeouts |
 | Customer sends a photo | Sarvam Vision extracts the list; the customer confirms it like any other order |
 | Customer or shopkeeper sends a voice note | Saaras v4 transcribes it in codemix mode with automatic language detection, then it follows the same order or pricing flow |
 | Voice note is empty, unclear or too long to transcribe | The sender gets a short retry prompt in their language and their order is left unchanged |
@@ -157,8 +161,8 @@ sequenceDiagram
   API->>C: Final bill + full total + payment/delivery details
   C->>API: Confirms total
   API->>S: Order accepted with delivery details
-  S->>API: Marked delivered (planned) — payment (cash / UPI / udhaar)
-  API->>C: Receipt + khata balance (planned)
+  S->>API: Commands: delivered / paid / approve / reject (#REF)
+  API->>C: Delivery, payment and khata balance updates
 ```
 
 ### Engineering notes
@@ -167,11 +171,14 @@ sequenceDiagram
 - Every incoming message is deduplicated on Twilio's `MessageSid`, so a retried webhook never creates a second order or a second khata entry. Burst messages from one phone are additionally serialised by a per-phone lease (`conversation_locks` + `acquire_conversation_lock` / `release_conversation_lock`), so split messages are processed one after another and cannot both create an order.
 - Order extraction captures items, delivery address, payment preference (`cash` = COD, `upi` = pay now, `udhaar` = pay later) and delivery time in one 105B call. Clarifying questions for a draft are stored on the order (`orders.pending_questions`); missing checkout details are derived from the draft fields. A draft is forwarded to the shopkeeper as soon as the item list is clear and both an address and a payment preference are known (or were saved from an earlier order) — no separate "confirm items" turn is required. The customer's address and payment preference are saved back to `customers` only when an order is confirmed (or an address/payment-only first message is received), so abandoned drafts never overwrite defaults; each order keeps its own `delivery_address`, `payment_mode` and `delivery_time` snapshot. Short confirm/cancel replies are treated as language-neutral so they do not flip the customer's stored language. For voice notes, the Saaras language code also disambiguates Roman code-mixed speech (for example Marathi-English versus Hinglish) while Devanagari script remains the strongest signal.
 - Checkout safety is enforced deterministically around the model: payment normalisation maps only explicit COD/UPI/udhaar phrases and rejects cards and vague timing words; a card mention in the message overrides a model misclassification; vague addresses fall back to the saved address and partial flat/house corrections merge with it; delivery times are validated and unclear/impossible ones trigger a localised clarification question.
-- A customer can have more than one order at a time: only an open `draft` or a bill awaiting confirmation (`priced`) holds the next message in that conversation. While an earlier order is `confirmed` or `accepted`, a message containing new items starts a new order; `status`, `cancel` and checkout edits (address/payment/time) work on those confirmed/accepted orders too, and checkout edits on a priced order update the bill in place. A reorder message ("same as last time") rebuilds the latest accepted/delivered order without an extraction call.
+- A customer can have more than one order at a time: only an open `draft` or a bill awaiting confirmation (`priced`) holds the next message in that conversation. While an order is `confirmed` and not yet priced, new item messages add to it (same-name/unit lines sum quantities, capped at 25 lines); an explicit "new order" message or items sent while the earlier order is `accepted` start another order. `status`, `cancel` and checkout edits (address/payment/time) work on confirmed/accepted orders too, and checkout edits on a priced order update the bill in place. A reorder message ("same as last time") rebuilds the latest accepted/delivered order without an extraction call.
+- Language preferences distinguish Devanagari Hindi (`hi-IN`) from Roman Hinglish (`hi-Latn-IN`), alongside Marathi (`mr-IN`) and English (`en-IN`); replies follow the detected language and script and fall back to the stored preference on neutral replies.
 - Stale state is cleaned opportunistically before reads: drafts older than 60 minutes and confirmed/priced orders older than 24 hours become `expired`. Each order has a short `#REF` based on its id; the shopkeeper sees pending refs, prices the oldest confirmed order by default, and can target a specific order by including its `#REF`.
-- Cost and abuse guards: more than 15 inbound messages per minute from one phone are skipped before any model call, and pure greetings/thanks are answered from local templates without calling Sarvam.
+- Order completion is command-driven and idempotent: `delivered #REF` marks an accepted order delivered, `paid #REF` records the payment (and clears the khata balance for an approved udhaar order), `approve #REF` posts the udhaar charge to `khata_entries` (one charge per order via a unique index), and `reject #REF` asks the customer to choose COD/UPI. Repeated commands acknowledge without duplicating khata entries or customer notifications, and switching an approved udhaar order to COD/UPI removes its khata charge.
+- Deterministic item guards catch extraction mistakes before confirmation: vague item names and implausible quantities become localised clarifying questions, and model-generated clarifying questions in another language or script are replaced with a question in the customer's language. Replies and model fields are length-capped, inbound text is capped at 2000 characters, and oversized webhook bodies are rejected before processing.
+- Cost and abuse guards: more than 15 inbound messages per minute from one phone are skipped before any model call, and pure greetings/thanks are answered from local templates without calling Sarvam. Model, speech-to-text and media-download calls are time-boxed; media downloads are size-capped; outbound messages are split into ordered chunks within WhatsApp/Twilio length limits.
 - Outbound notifications are truthful: if sending the new-order message to the shopkeeper fails, the customer confirmation still succeeds but says the notification could not be delivered and that the order is saved, rather than claiming it was sent.
-- Inbound voice notes from both customers and shopkeepers are detected by their `audio/*` media type, downloaded from Twilio with Basic auth, and transcribed with Saaras v4 (`mode: "codemix"`, automatic language detection). The transcript then enters the same order, pricing and language-preference flows as typed text. Empty, failed or over-30-second transcriptions get a short localised retry prompt without changing any order state; photos and other non-audio attachments still receive a friendly unsupported reply.
+- Inbound voice notes from both customers and shopkeepers are detected by their `audio/*` media type, downloaded from Twilio with Basic auth, and transcribed with Saaras v4 (`mode: "codemix"`, automatic language detection). The transcript then enters the same order, pricing and language-preference flows as typed text. Empty, failed, timed-out or over-30-second transcriptions get a short localised retry prompt without changing any order state; photos and other non-audio attachments still receive a friendly unsupported reply.
 - For pricing, the shopkeeper must state the final total; the model never computes or invents it. Item prices are per ordered unit, unavailable items are shown on the bill and excluded from the item subtotal, and an unstated delivery charge is derived deterministically from `total − item subtotal` so the full breakdown is always shown. If the stated prices and total do not add up, the bill is held and the shopkeeper is asked to correct the total. A partial pricing reply (for example, prices now and total later) is saved in `orders.pricing_draft` until the order is complete.
 - Item extraction and pricing parsing use strict JSON schemas and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried).
 - Mayura translates only outbound message text; the canonical order stays in structured JSON, so translation can never change item names or numbers.
@@ -184,10 +191,10 @@ sequenceDiagram
 |---|---|
 | shops | id, name, phone, language, delivery_charge |
 | customers | id, shop_id, phone, name, language, address, preferred_payment_mode, created_at |
-| orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, delivery_address, delivery_time, pending_questions, pricing_draft, created_at, updated_at |
+| orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, delivery_address, delivery_time, pending_questions, pricing_draft, delivered_at, payment_status, payment_recorded_at, udhaar_status, created_at, updated_at |
 | order_items | id, order_id, name, quantity, unit, unit_price, available, note, position |
-| khata_entries | id, customer_id, order_id, amount, type, note, created_at |
-| webhook_events | id, message_sid (unique), from_phone, payload, processed_at |
+| khata_entries | id, customer_id, order_id, amount, type, note, created_at — unique order-linked `udhaar` and `payment` entries make retries idempotent |
+| webhook_events | id, message_sid (unique), from_phone, payload (allowlisted Twilio metadata only), processed_at |
 | conversation_locks | phone (primary key), locked_until, updated_at — short-lived per-phone processing lease |
 
 Order status: `draft → confirmed → priced → accepted → delivered` (or `cancelled` / `expired` from any active state). A priced order whose total the customer rejects returns to `confirmed` so the shopkeeper can re-enter pricing.
@@ -195,13 +202,13 @@ Order status: `draft → confirmed → priced → accepted → delivered` (or `c
 - `draft`: order is being collected (items, address, payment preference and delivery time).
 - `confirmed`: items and required checkout details are complete and the order is with the shopkeeper for availability and pricing.
 - `priced`: shopkeeper entered availability, prices and the total; waiting for the customer to confirm or reject the bill.
-- `accepted`: customer confirmed the total.
-- `delivered`: order handed over; cash / UPI / udhaar recorded (marking delivered is planned).
+- `accepted`: customer confirmed the total; no further pricing changes.
+- `delivered`: order handed over; `delivered_at` records when it was marked delivered and `payment_status` (`pending`, `paid` or `udhaar`) records the payment outcome.
 - `cancelled` / `expired`: dropped by the customer, the shopkeeper or a timeout.
 
-`orders.pending_questions` stores the clarifying questions the bot is still waiting on for item details and unresolved checkout clarifications, and `order_items.position` keeps the customer's item order. `orders.delivery_address`, `orders.payment_mode` and `orders.delivery_time` record how the customer wants that order delivered (delivery time defaults to ASAP when not stated). `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. `customers.address` and `customers.preferred_payment_mode` save the latest address and payment preference for repeat orders; they are updated only on confirmation or an address/payment-only first message. Short order references are derived from the order id, not stored separately. `conversation_locks` holds per-phone leases with RLS enabled and execute-only RPC access for the server role. Voice notes and photos are not stored in the database; only the resulting transcript enters the normal order fields.
+`orders.pending_questions` stores the clarifying questions the bot is still waiting on for item details and unresolved checkout clarifications, and `order_items.position` keeps the customer's item order. `orders.delivery_address`, `orders.payment_mode` and `orders.delivery_time` record how the customer wants that order delivered (delivery time defaults to ASAP when not stated). `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. `orders.udhaar_status` (`pending`, `approved` or `rejected`, only for `payment_mode = 'udhaar'`) tracks credit approval before delivery, and `payment_recorded_at` records when payment or khata settlement was recorded. `customers.address` and `customers.preferred_payment_mode` save the latest address and payment preference for repeat orders; they are updated only on confirmation or an address/payment-only first message. `customers.language` and `shops.language` default to `hi-Latn-IN`, with `hi-IN` kept for Devanagari Hindi. Short order references are derived from the order id, not stored separately. `conversation_locks` holds per-phone leases with RLS enabled and execute-only RPC access for the server role. Voice notes and photos are not stored in the database; only the resulting transcript enters the normal order fields. `webhook_events.payload` stores only allowlisted Twilio metadata (message SID, type, segment/media counts and similar), never the message body, profile name, phone numbers or media URLs.
 
-Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately.
+Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately. Approving an udhaar order posts the charge once (`khata_entries_order_udhaar_unique`), and recording payment against it posts the repayment once (`khata_entries_order_payment_unique`).
 
 `shops` and `shop_id` exist from day one so the single-shop MVP can grow to many shops without a painful migration.
 
@@ -258,8 +265,10 @@ sarvdukaan/
 │     ├─ env.ts                        # Server-side environment accessors
 │     ├─ phone.ts                      # WhatsApp phone normalisation
 │     ├─ site.ts                       # Site URL, title, description, links
-│     ├─ db/                           # Supabase repositories (shops, customers, orders, webhook events)
-│     ├─ orders/                       # Order types, state machine, khata, schemas, replies, voice helpers, service
+│     ├─ privacy.ts                    # Log redaction, webhook allowlist, safe text limits
+│     ├─ async.ts                      # Timeout wrapper for model and media calls
+│     ├─ db/                           # Supabase repositories (shops, customers, orders, khata, locks, webhook events)
+│     ├─ orders/                       # Order types, state machine, khata, schemas, guards, replies, voice helpers, service
 │     ├─ sarvam/                       # Sarvam AI client + model wrappers
 │     │  ├─ stt.ts                     # Saaras v4 — speech to text
 │     │  ├─ llm.ts                     # Sarvam 105B — extraction + conversation
@@ -267,13 +276,15 @@ sarvdukaan/
 │     │  ├─ tts.ts                     # Bulbul v4 Flash — text to speech
 │     │  └─ vision.ts                  # Sarvam Vision — document and list parsing
 │     ├─ supabase/                     # Admin (server) and public (browser) clients
-│     └─ twilio/                       # Messaging, media download, signature check
+│     └─ twilio/                       # Messaging, chunking, media download, inbound parser, signature check
 ├─ supabase/
 │  └─ migrations/
 │     ├─ 0001_init_schema.sql          # Tables, indexes, RLS enabled
 │     ├─ 0002_pricing_draft.sql        # Partial shopkeeper pricing reply column
 │     ├─ 0003_checkout_details.sql     # Saved address/payment + order delivery details
-│     └─ 0004_reliability.sql          # Per-phone conversation lock + webhook rate-limit index
+│     ├─ 0004_reliability.sql          # Per-phone conversation lock + webhook rate-limit index
+│     └─ 0005_order_completion.sql     # Delivery/payment/udhaar fields, khata idempotency, language + PII cleanup
+├─ tests/                              # Checked-in pure + mocked-service tests (`pnpm test`)
 ├─ evals/                              # Evaluation dataset + metric definitions
 ├─ public/
 │  └─ demo.mp4                         # Optional landing-page demo recording (see Deployment)
@@ -298,7 +309,7 @@ Prerequisites: Node.js 22+, pnpm 10+.
 
    Never commit `.env` or `.env.local`.
 
-3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql`, `0002_pricing_draft.sql`, `0003_checkout_details.sql`, then `0004_reliability.sql` — to your Supabase project (SQL editor or Supabase CLI).
+3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql`, `0002_pricing_draft.sql`, `0003_checkout_details.sql`, `0004_reliability.sql`, then `0005_order_completion.sql` — to your Supabase project (SQL editor or Supabase CLI).
 
 4. Start the development server:
 
@@ -344,9 +355,17 @@ The landing page has a "Watch it work" section directly below the hero (`#demo`,
 - Incoming webhook requests are verified with Twilio's signature.
 - An order is forwarded to the shopkeeper only when its item list and checkout details (address + payment preference) are complete, and the customer always confirms the itemised full total before it is accepted for delivery.
 - Only the data needed for orders is stored. Voice notes are downloaded only for transcription and are not stored in the database; photos are not processed yet.
+- Webhook audit rows keep only allowlisted Twilio metadata; message bodies, profile names, phone numbers and media URLs are left out of the audit payload, and error logs redact phone numbers and email addresses. Profile names are sanitised before persistence/display.
+- Inputs and upstream calls are bounded: webhook bodies (64 KB), inbound text (2000 characters), attachments (5 per message, 10 MB per download), model/STT/media calls (time-boxed), and outbound replies are chunked into ordered WhatsApp-sized messages.
 - Row Level Security (RLS) is enabled in Supabase, and the secret key is used only from server-side code.
 
 ## Testing and demo
+
+Run the checked-in test suite (pure helpers plus mocked-DB/Twilio/Sarvam service scenarios; no network or credentials needed):
+
+```bash
+pnpm test
+```
 
 Test checklist:
 
@@ -357,7 +376,11 @@ Test checklist:
 - Customer rejects the total → shopkeeper re-enters it
 - Shopkeeper replies by voice note → availability and total are parsed correctly
 - Empty, unclear or overlong voice note → friendly retry prompt and order left unchanged
-- Udhaar recorded, khata balance shown, partial repayment recorded
+- Udhaar approved/rejected by the shopkeeper; approved udhaar adds to khata, balance query shows the amount, and a repayment clears it
+- Shopkeeper `delivered #REF` and `paid #REF` commands update the order; repeated commands are idempotent
+- Adding items to a confirmed order merges quantities and updates checkout; explicit "new order" starts a fresh order
+- Vague item names or absurd quantities are clarified locally instead of confirmed; foreign-language model questions are localised
+- Hinglish messages store `hi-Latn-IN` and Devanagari Hindi stores `hi-IN`; neutral replies keep the stored preference
 - Duplicate webhook delivery → still one order and one khata entry
 - Two quick split messages from one phone → merged into one order, not duplicates
 - Shopkeeper replies in Hindi/Marathi; customer receives replies in their own language and script
@@ -399,11 +422,13 @@ Metrics we record:
 - [x] One-message repeat ordering and "same as last time" reorder
 - [x] Duplicate webhook protection (idempotent `MessageSid`) and per-phone message serialisation
 - [x] Order expiry, `#REF` / FIFO shopkeeping pricing, rate limiting, post-confirmation status/edit/cancel
+- [x] Shopkeeper delivery/payment recording and udhaar approval with khata balance
+- [x] Add-to-confirmed-order items, item guards, localised clarifications and checked-in tests
 - [x] Shopkeeper text pricing and customer confirmation, rejection or cancellation of the full total
 - [ ] Unavailable item → substitute or remove, with re-confirmation
 - [x] Voice note orders (Saaras v4, codemix mode)
 - [ ] Mayura translation and transliteration for shopkeeper ↔ customer
-- [ ] Udhaar record with running balance
+- [x] Udhaar record with running balance
 - [ ] Photo list orders (Sarvam Vision)
 - [ ] Voice replies (Bulbul v4 Flash, OGG/Opus)
 - [x] Shopkeeper voice-note replies
@@ -421,7 +446,8 @@ Metrics we record:
 - Prices are entered by the shopkeeper; there is no product and price catalogue yet
 - Customer and shopkeeper voice-note inputs are supported (Saaras v4, codemix mode, automatic language detection); replies and bills are text-only for now
 - Photo lists are not supported yet; images get a friendly unsupported reply
-- No online payments, maps or delivery fleet; card payments are not supported, and payment preference (COD / UPI / Udhaar) is captured on the order without charging or marking it paid
+- No online payment gateway, maps or delivery fleet; card payments are not supported. Cash/UPI collection is recorded by the shopkeeper's `paid` command; SarvDukaan does not charge or verify UPI payments itself
+- Operational limits: up to 25 items per order, 2000 characters per inbound text message, 5 attachments per message, 10 MB per media download, and replies chunked up to about four WhatsApp-sized messages (very long replies are truncated with an ellipsis)
 - Rate limiting is a per-phone inbound message cap stored from recent webhook events, not a distributed quota service
 - The Twilio Sandbox has trial limits: every tester must join it, opt-in expires after 3 days of inactivity, and free-form WhatsApp replies only work inside the 24-hour session window
 - Synchronous Saaras calls are limited to about 30 seconds of audio; longer voice notes get a friendly retry prompt and would need batch STT (not implemented yet)

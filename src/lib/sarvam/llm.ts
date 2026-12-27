@@ -1,7 +1,20 @@
 import "server-only";
 
 import type { SarvamAI } from "sarvamai";
-import { getSarvamClient, SARVAM_MODELS } from "./client";
+import { withTimeout } from "@/lib/async";
+import {
+  MAX_INBOUND_TEXT_LENGTH,
+  MAX_LLM_CALL_MS,
+  MAX_ORDER_ADDRESS_LENGTH,
+  MAX_ORDER_DELIVERY_TIME_LENGTH,
+  MAX_ORDER_ITEM_NAME_LENGTH,
+  MAX_ORDER_ITEMS,
+  MAX_ORDER_NOTE_LENGTH,
+  MAX_ORDER_QUESTION_LENGTH,
+  MAX_ORDER_QUESTIONS,
+  MAX_ORDER_UNIT_LENGTH,
+  MAX_PRICE_VALUE,
+} from "@/lib/orders/limits";
 import {
   OrderDraftFormatError,
   OrderPricingFormatError,
@@ -10,6 +23,25 @@ import {
   type OrderDraft,
   type OrderPricing,
 } from "@/lib/orders/schemas";
+import { safeSlice } from "@/lib/privacy";
+import { getSarvamClient, SARVAM_MODELS } from "./client";
+
+function deadlineError(label: string): Error {
+  const error = new Error(`${label} timed out after ${MAX_LLM_CALL_MS}ms`);
+  error.name = "TimeoutError";
+  return error;
+}
+
+/** Runs one model call within the remaining shared LLM time budget. */
+async function callChatWithinDeadline<T>(
+  startedAt: number,
+  label: string,
+  call: () => Promise<T>,
+): Promise<T> {
+  const remaining = MAX_LLM_CALL_MS - (Date.now() - startedAt);
+  if (remaining <= 0) throw deadlineError(label);
+  return withTimeout(call(), remaining, label);
+}
 
 const ORDER_DRAFT_JSON_SCHEMA = {
   type: "object",
@@ -18,22 +50,29 @@ const ORDER_DRAFT_JSON_SCHEMA = {
   properties: {
     items: {
       type: "array",
+      maxItems: MAX_ORDER_ITEMS,
       items: {
         type: "object",
         additionalProperties: false,
         required: ["name", "quantity", "unit", "note"],
         properties: {
-          name: { type: "string", description: "Item name as the customer said it" },
+          name: {
+            type: "string",
+            maxLength: MAX_ORDER_ITEM_NAME_LENGTH,
+            description: "Item name as the customer said it",
+          },
           quantity: {
             type: ["number", "null"],
             description: "Normalised numeric quantity, or null when unclear",
           },
           unit: {
             type: ["string", "null"],
+            maxLength: MAX_ORDER_UNIT_LENGTH,
             description: "Normalised unit (kg, g, litre, ml, packet, piece) or null",
           },
           note: {
             type: ["string", "null"],
+            maxLength: MAX_ORDER_NOTE_LENGTH,
             description: "Any qualifier or ambiguity about this item",
           },
         },
@@ -41,12 +80,14 @@ const ORDER_DRAFT_JSON_SCHEMA = {
     },
     unclear: {
       type: "array",
-      items: { type: "string" },
+      maxItems: MAX_ORDER_QUESTIONS,
+      items: { type: "string", maxLength: MAX_ORDER_QUESTION_LENGTH },
       description:
         "One short clarifying question per unclear item or quantity; empty when the order is clear",
     },
     deliveryAddress: {
       type: ["string", "null"],
+      maxLength: MAX_ORDER_ADDRESS_LENGTH,
       description:
         "Full delivery address stated by the customer (house/flat, street, area, city, pincode), or null",
     },
@@ -57,6 +98,7 @@ const ORDER_DRAFT_JSON_SCHEMA = {
     },
     deliveryTime: {
       type: ["string", "null"],
+      maxLength: MAX_ORDER_DELIVERY_TIME_LENGTH,
       description:
         'Requested delivery time as a short phrase, e.g. "as soon as possible", "by 7 pm", "tomorrow morning", or null',
     },
@@ -177,7 +219,7 @@ export async function extractOrderItems(
   text: string,
   options: ExtractOrderOptions = {},
 ): Promise<OrderDraft> {
-  const trimmed = text.trim();
+  const trimmed = safeSlice(text.trim(), MAX_INBOUND_TEXT_LENGTH);
   if (!trimmed) {
     throw new Error("Cannot extract an order from an empty message");
   }
@@ -188,22 +230,28 @@ export async function extractOrderItems(
   ];
 
   let lastFormatError: unknown = null;
+  const startedAt = Date.now();
 
   for (let attempt = 1; attempt <= MAX_EXTRACTION_ATTEMPTS; attempt += 1) {
-    const response = await getSarvamClient().chat.completions({
-      model: SARVAM_MODELS.chat,
-      messages,
-      temperature: 0.1,
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "order_draft",
-          description: "Structured grocery order draft with clarifying questions",
-          schema: ORDER_DRAFT_JSON_SCHEMA as unknown as Record<string, unknown>,
-          strict: true,
-        },
-      },
-    });
+    const response = await callChatWithinDeadline(
+      startedAt,
+      "Sarvam 105B order extraction",
+      () =>
+        getSarvamClient().chat.completions({
+          model: SARVAM_MODELS.chat,
+          messages,
+          temperature: 0.1,
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "order_draft",
+              description: "Structured grocery order draft with clarifying questions",
+              schema: ORDER_DRAFT_JSON_SCHEMA as unknown as Record<string, unknown>,
+              strict: true,
+            },
+          },
+        }),
+    );
 
     try {
       const raw = response.choices[0]?.message?.content;
@@ -236,6 +284,7 @@ const ORDER_PRICING_JSON_SCHEMA = {
   properties: {
     items: {
       type: "array",
+      maxItems: MAX_ORDER_ITEMS,
       items: {
         type: "object",
         additionalProperties: false,
@@ -244,6 +293,7 @@ const ORDER_PRICING_JSON_SCHEMA = {
           position: {
             type: "integer",
             minimum: 0,
+            maximum: MAX_ORDER_ITEMS - 1,
             description: "Zero-based position of the original order item",
           },
           available: {
@@ -253,10 +303,12 @@ const ORDER_PRICING_JSON_SCHEMA = {
           unitPrice: {
             type: ["number", "null"],
             minimum: 0,
+            maximum: MAX_PRICE_VALUE,
             description: "Price in rupees for one ordered unit, or null if not stated",
           },
           note: {
             type: ["string", "null"],
+            maxLength: MAX_ORDER_NOTE_LENGTH,
             description: "Optional qualifier such as out of stock or substitute",
           },
         },
@@ -265,16 +317,19 @@ const ORDER_PRICING_JSON_SCHEMA = {
     deliveryCharge: {
       type: ["number", "null"],
       minimum: 0,
+      maximum: MAX_PRICE_VALUE,
       description: "Delivery charge in rupees, or null when not stated",
     },
     total: {
       type: ["number", "null"],
       minimum: 0,
+      maximum: MAX_PRICE_VALUE,
       description: "Final total stated by the shopkeeper, or null when not stated",
     },
     unclear: {
       type: "array",
-      items: { type: "string" },
+      maxItems: MAX_ORDER_QUESTIONS,
+      items: { type: "string", maxLength: MAX_ORDER_QUESTION_LENGTH },
       description:
         "Short questions in the shopkeeper's language for missing or ambiguous availability/total; empty when complete",
     },
@@ -368,7 +423,7 @@ export async function extractOrderPricing(
   text: string,
   options: ExtractOrderPricingOptions,
 ): Promise<OrderPricing> {
-  const trimmed = text.trim();
+  const trimmed = safeSlice(text.trim(), MAX_INBOUND_TEXT_LENGTH);
   if (!trimmed) {
     throw new Error("Cannot extract pricing from an empty message");
   }
@@ -379,23 +434,29 @@ export async function extractOrderPricing(
   ];
 
   let lastFormatError: unknown = null;
+  const startedAt = Date.now();
 
   for (let attempt = 1; attempt <= MAX_EXTRACTION_ATTEMPTS; attempt += 1) {
-    const response = await getSarvamClient().chat.completions({
-      model: SARVAM_MODELS.chat,
-      messages,
-      temperature: 0.1,
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "order_pricing",
-          description:
-            "Shopkeeper availability, item prices, delivery charge and final total",
-          schema: ORDER_PRICING_JSON_SCHEMA as unknown as Record<string, unknown>,
-          strict: true,
-        },
-      },
-    });
+    const response = await callChatWithinDeadline(
+      startedAt,
+      "Sarvam 105B order pricing",
+      () =>
+        getSarvamClient().chat.completions({
+          model: SARVAM_MODELS.chat,
+          messages,
+          temperature: 0.1,
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: "order_pricing",
+              description:
+                "Shopkeeper availability, item prices, delivery charge and final total",
+              schema: ORDER_PRICING_JSON_SCHEMA as unknown as Record<string, unknown>,
+              strict: true,
+            },
+          },
+        }),
+    );
 
     try {
       const raw = response.choices[0]?.message?.content;
@@ -433,13 +494,17 @@ export async function createChatCompletion(
   messages: SarvamAI.ChatCompletionRequestMessage[],
   options: ChatCompletionOptions = {},
 ): Promise<SarvamAI.ChatCompletionResponseMessage> {
-  const response = await getSarvamClient().chat.completions({
-    model: SARVAM_MODELS.chat,
-    messages,
-    tools: options.tools,
-    temperature: options.temperature ?? 0.3,
-    max_tokens: options.maxTokens,
-  });
+  const response = await withTimeout(
+    getSarvamClient().chat.completions({
+      model: SARVAM_MODELS.chat,
+      messages,
+      tools: options.tools,
+      temperature: options.temperature ?? 0.3,
+      max_tokens: options.maxTokens,
+    }),
+    MAX_LLM_CALL_MS,
+    "Sarvam 105B chat",
+  );
 
   const message = response.choices[0]?.message;
   if (!message) {

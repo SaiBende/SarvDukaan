@@ -1,30 +1,43 @@
 import { z } from "zod";
+import {
+  MAX_ORDER_ADDRESS_LENGTH,
+  MAX_ORDER_DELIVERY_TIME_LENGTH,
+  MAX_ORDER_ITEM_NAME_LENGTH,
+  MAX_ORDER_ITEMS,
+  MAX_ORDER_NOTE_LENGTH,
+  MAX_ORDER_QUESTION_LENGTH,
+  MAX_ORDER_QUESTIONS,
+  MAX_ORDER_UNIT_LENGTH,
+  MAX_PRICE_VALUE,
+  MAX_SCHEMA_QUANTITY,
+} from "@/lib/orders/limits";
+import { truncateText } from "@/lib/privacy";
 
 export const orderItemDraftSchema = z.object({
   name: z
     .string()
     .trim()
     .min(1)
-    .max(200)
+    .max(MAX_ORDER_ITEM_NAME_LENGTH)
     .describe("Item name as the customer said it, keeping brand names intact"),
   quantity: z
     .number()
     .positive()
-    .max(99_999_999)
+    .max(MAX_SCHEMA_QUANTITY)
     .nullable()
     .describe("Normalised numeric quantity, or null when not stated or unclear"),
   unit: z
     .string()
     .trim()
     .min(1)
-    .max(40)
+    .max(MAX_ORDER_UNIT_LENGTH)
     .nullable()
     .describe("Normalised unit such as kg, g, litre, ml, packet, piece; null when unclear"),
   note: z
     .string()
     .trim()
     .min(1)
-    .max(300)
+    .max(MAX_ORDER_NOTE_LENGTH)
     .nullable()
     .describe("Optional qualifier or ambiguity about this item"),
 });
@@ -32,16 +45,16 @@ export const orderItemDraftSchema = z.object({
 export const paymentModeSchema = z.enum(["cash", "upi", "udhaar"]);
 
 export const orderDraftSchema = z.object({
-  items: z.array(orderItemDraftSchema).max(100),
+  items: z.array(orderItemDraftSchema).max(MAX_ORDER_ITEMS),
   unclear: z
-    .array(z.string().trim().max(500))
-    .max(20)
+    .array(z.string().trim().max(MAX_ORDER_QUESTION_LENGTH))
+    .max(MAX_ORDER_QUESTIONS)
     .describe("Short clarifying questions for unclear items or quantities"),
   deliveryAddress: z
     .string()
     .trim()
     .min(1)
-    .max(500)
+    .max(MAX_ORDER_ADDRESS_LENGTH)
     .nullable()
     .default(null)
     .describe("Full delivery address stated by the customer, or null"),
@@ -53,7 +66,7 @@ export const orderDraftSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .max(160)
+    .max(MAX_ORDER_DELIVERY_TIME_LENGTH)
     .nullable()
     .default(null)
     .describe("Requested delivery time stated by the customer, or null"),
@@ -68,7 +81,7 @@ export const orderItemPricingSchema = z.object({
     .number()
     .int()
     .min(0)
-    .max(999)
+    .max(MAX_ORDER_ITEMS - 1)
     .describe("Zero-based position of the order item being priced"),
   available: z
     .boolean()
@@ -77,35 +90,35 @@ export const orderItemPricingSchema = z.object({
   unitPrice: z
     .number()
     .nonnegative()
-    .max(99_999_999)
+    .max(MAX_PRICE_VALUE)
     .nullable()
     .describe("Price in rupees for one unit of the item, or null when not stated"),
   note: z
     .string()
     .trim()
     .min(1)
-    .max(300)
+    .max(MAX_ORDER_NOTE_LENGTH)
     .nullable()
     .describe("Optional qualifier such as out-of-stock reason or substitute"),
 });
 
 export const orderPricingSchema = z.object({
-  items: z.array(orderItemPricingSchema).max(200),
+  items: z.array(orderItemPricingSchema).max(MAX_ORDER_ITEMS),
   deliveryCharge: z
     .number()
     .nonnegative()
-    .max(99_999_999)
+    .max(MAX_PRICE_VALUE)
     .nullable()
     .describe("Delivery charge in rupees, or null when not stated"),
   total: z
     .number()
     .nonnegative()
-    .max(99_999_999)
+    .max(MAX_PRICE_VALUE)
     .nullable()
     .describe("Final total in rupees stated by the shopkeeper, or null when not stated"),
   unclear: z
-    .array(z.string().trim().max(500))
-    .max(20)
+    .array(z.string().trim().max(MAX_ORDER_QUESTION_LENGTH))
+    .max(MAX_ORDER_QUESTIONS)
     .describe("Short questions for missing or ambiguous pricing details"),
 });
 
@@ -221,21 +234,33 @@ export function normalizeOrderDraft(input: unknown): OrderDraft {
           typeof raw.quantity === "number" && Number.isFinite(raw.quantity)
             ? Math.round(raw.quantity * 100) / 100
             : raw.quantity;
+        const name =
+          typeof raw.name === "string"
+            ? truncateText(raw.name.trim(), MAX_ORDER_ITEM_NAME_LENGTH)
+            : raw.name;
+        const note = normalizeOptionalText(raw.note);
 
         return {
           ...raw,
-          name: typeof raw.name === "string" ? raw.name.trim() : raw.name,
+          name,
           quantity,
           unit: normalizeOptionalText(raw.unit, true),
-          note: normalizeOptionalText(raw.note),
+          note:
+            typeof note === "string"
+              ? truncateText(note, MAX_ORDER_NOTE_LENGTH)
+              : note,
         };
       })
     : record.items;
 
   const unclear = Array.isArray(record.unclear)
-    ? record.unclear.map((question) =>
-        typeof question === "string" ? question.trim() : question,
-      )
+    ? record.unclear
+        .slice(0, MAX_ORDER_QUESTIONS)
+        .map((question) =>
+          typeof question === "string"
+            ? truncateText(question.trim(), MAX_ORDER_QUESTION_LENGTH)
+            : question,
+        )
     : record.unclear;
 
   const rawAddress = normalizeOptionalText(record.deliveryAddress);
@@ -245,11 +270,13 @@ export function normalizeOrderDraft(input: unknown): OrderDraft {
     items,
     unclear,
     deliveryAddress:
-      typeof rawAddress === "string" ? rawAddress.slice(0, 500) : rawAddress,
+      typeof rawAddress === "string"
+        ? truncateText(rawAddress, MAX_ORDER_ADDRESS_LENGTH)
+        : rawAddress,
     paymentMode: normalizePaymentMode(record.paymentMode),
     deliveryTime:
       typeof rawDeliveryTime === "string"
-        ? rawDeliveryTime.slice(0, 160)
+        ? truncateText(rawDeliveryTime, MAX_ORDER_DELIVERY_TIME_LENGTH)
         : rawDeliveryTime,
   });
 
@@ -295,6 +322,7 @@ export function normalizeOrderPricing(input: unknown): OrderPricing {
     ? record.items.map((item) => {
         if (!item || typeof item !== "object" || Array.isArray(item)) return item;
         const raw = item as Record<string, unknown>;
+        const note = normalizeOptionalText(raw.note);
         return {
           ...raw,
           available: raw.available ?? null,
@@ -304,7 +332,10 @@ export function normalizeOrderPricing(input: unknown): OrderPricing {
               : typeof raw.unitPrice === "number" && Number.isFinite(raw.unitPrice)
                 ? roundMoney(raw.unitPrice)
                 : raw.unitPrice,
-          note: normalizeOptionalText(raw.note),
+          note:
+            typeof note === "string"
+              ? truncateText(note, MAX_ORDER_NOTE_LENGTH)
+              : note,
         };
       })
     : record.items;
@@ -323,9 +354,13 @@ export function normalizeOrderPricing(input: unknown): OrderPricing {
         : record.total;
 
   const unclear = Array.isArray(record.unclear)
-    ? record.unclear.map((question) =>
-        typeof question === "string" ? question.trim() : question,
-      )
+    ? record.unclear
+        .slice(0, MAX_ORDER_QUESTIONS)
+        .map((question) =>
+          typeof question === "string"
+            ? truncateText(question.trim(), MAX_ORDER_QUESTION_LENGTH)
+            : question,
+        )
     : record.unclear;
 
   const parsed = orderPricingSchema.parse({

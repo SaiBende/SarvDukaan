@@ -4,8 +4,10 @@ import {
   recordWebhookEvent,
   type DbClient,
 } from "@/lib/db";
+import { MAX_WEBHOOK_BODY_BYTES } from "@/lib/orders/limits";
 import { processInboundWhatsAppMessage } from "@/lib/orders/service";
 import { normalizeWhatsAppPhone } from "@/lib/phone";
+import { redactSensitiveText, safeSlice, sanitizeWebhookPayload } from "@/lib/privacy";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { parseTwilioWhatsAppPayload } from "@/lib/twilio/inbound";
 import { isValidTwilioSignature } from "@/lib/twilio/verify";
@@ -20,6 +22,54 @@ function emptyTwiml(): NextResponse {
     status: 200,
     headers: { "Content-Type": "text/xml; charset=utf-8" },
   });
+}
+
+function safeError(error: unknown): string {
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return safeSlice(redactSensitiveText(raw), 1000);
+}
+
+/**
+ * Reads the raw webhook body while aborting once it exceeds maxBytes, so an
+ * oversized or malicious request cannot exhaust function memory.
+ */
+async function readLimitedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<string | null> {
+  const contentLength = request.headers.get("content-length");
+  if (contentLength) {
+    const declared = Number.parseInt(contentLength, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) return null;
+  }
+  if (!request.body) return "";
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
 }
 
 /** Reconstructs the public URL Twilio signed, including behind ngrok or a proxy. */
@@ -38,7 +88,10 @@ function getPublicUrl(request: Request): string {
 }
 
 export async function POST(request: Request) {
-  const rawBody = await request.text();
+  const rawBody = await readLimitedBody(request, MAX_WEBHOOK_BODY_BYTES);
+  if (rawBody === null) {
+    return new NextResponse("Payload too large", { status: 413 });
+  }
   const params = Object.fromEntries(new URLSearchParams(rawBody));
 
   try {
@@ -52,7 +105,9 @@ export async function POST(request: Request) {
       return new NextResponse("Invalid signature", { status: 401 });
     }
   } catch (error) {
-    console.error("[twilio-webhook] signature verification failed", error);
+    console.error("[twilio-webhook] signature verification failed", {
+      error: safeError(error),
+    });
     return new NextResponse("Webhook not configured", { status: 500 });
   }
 
@@ -69,7 +124,9 @@ export async function POST(request: Request) {
     const event = await recordWebhookEvent(db, {
       messageSid: message.messageSid,
       fromPhone: normalizeWhatsAppPhone(message.from),
-      payload: params,
+      // Audit row keeps allowlisted Twilio metadata only; message text,
+      // profile names, phone numbers and media URLs are never persisted.
+      payload: sanitizeWebhookPayload(params),
     });
 
     if (event.duplicate) {
@@ -84,7 +141,7 @@ export async function POST(request: Request) {
     // Returning 500 lets Twilio retry when persistence failed before any work.
     console.error("[twilio-webhook] failed to persist webhook event", {
       messageSid: message.messageSid,
-      error: error instanceof Error ? error.message : String(error),
+      error: safeError(error),
     });
     return new NextResponse("Webhook persistence failed", { status: 500 });
   }
@@ -101,7 +158,7 @@ export async function POST(request: Request) {
       // customer a friendly error reply; leave processed_at null for debugging.
       console.error("[twilio-webhook] async processing failed", {
         messageSid: message.messageSid,
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        error: safeError(error),
       });
     }
   });

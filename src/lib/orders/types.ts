@@ -16,6 +16,14 @@ export const PAYMENT_MODES = ["cash", "upi", "udhaar"] as const;
 
 export type PaymentMode = (typeof PAYMENT_MODES)[number];
 
+export const PAYMENT_STATUSES = ["pending", "paid", "udhaar"] as const;
+
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
+export const UDHAAR_STATUSES = ["pending", "approved", "rejected"] as const;
+
+export type UdhaarStatus = (typeof UDHAAR_STATUSES)[number];
+
 export const KHATA_ENTRY_TYPES = ["udhaar", "payment"] as const;
 
 export type KhataEntryType = (typeof KHATA_ENTRY_TYPES)[number];
@@ -47,6 +55,14 @@ export interface Order {
   pendingQuestions: string[];
   /** Partial shopkeeper pricing reply saved while waiting for missing details. */
   pricingDraft: OrderPricing | null;
+  /** When the shopkeeper marked the order delivered (migration 0005). */
+  deliveredAt: string | null;
+  /** What actually happened with payment (migration 0005). */
+  paymentStatus: PaymentStatus;
+  /** When cash/UPI/khata settlement was recorded (migration 0005). */
+  paymentRecordedAt: string | null;
+  /** Udhaar approval state for udhaar orders (migration 0005). */
+  udhaarStatus: UdhaarStatus | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItem[];

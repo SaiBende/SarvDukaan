@@ -7,7 +7,10 @@ export interface EnsureShopInput {
   /** Normalised shopkeeper WhatsApp phone (E.164). */
   phone: string;
   name: string;
-  /** Language detected from a shopkeeper message; null leaves it unchanged. */
+  /**
+   * Language detected from a shopkeeper message ("hi-IN", "hi-Latn-IN",
+   * "mr-IN", "en-IN"); null leaves it unchanged.
+   */
   language?: string | null;
 }
 

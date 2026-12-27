@@ -1,0 +1,20 @@
+/** Shared input/output limits for WhatsApp messages, LLM calls and orders. */
+export const MAX_INBOUND_TEXT_LENGTH = 2000;
+export const MAX_ORDER_ITEMS = 25;
+export const MAX_ORDER_QUESTIONS = 8;
+export const MAX_ORDER_QUESTION_LENGTH = 300;
+export const MAX_ORDER_ITEM_NAME_LENGTH = 120;
+export const MAX_ORDER_UNIT_LENGTH = 40;
+export const MAX_ORDER_NOTE_LENGTH = 200;
+export const MAX_ORDER_ADDRESS_LENGTH = 500;
+export const MAX_ORDER_DELIVERY_TIME_LENGTH = 160;
+export const MAX_PRICE_VALUE = 99_999_999;
+export const MAX_SCHEMA_QUANTITY = 99_999_999;
+export const MAX_WHATSAPP_MESSAGE_LENGTH = 1500;
+export const MAX_WHATSAPP_CHUNKS = 4;
+export const MAX_INBOUND_MEDIA = 5;
+export const MAX_WEBHOOK_BODY_BYTES = 64 * 1024;
+export const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
+export const MAX_LLM_CALL_MS = 35_000;
+export const MAX_STT_CALL_MS = 25_000;
+export const MAX_MEDIA_DOWNLOAD_MS = 20_000;

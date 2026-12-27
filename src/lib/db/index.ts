@@ -1,5 +1,6 @@
 export * from "./client";
 export * from "./customers";
+export * from "./khata";
 export * from "./locks";
 export * from "./orders";
 export * from "./shops";

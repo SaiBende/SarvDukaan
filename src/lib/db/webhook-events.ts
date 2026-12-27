@@ -6,7 +6,7 @@ export interface RecordWebhookEventInput {
   messageSid: string;
   /** Normalised sender phone (E.164). */
   fromPhone: string;
-  /** Raw Twilio form parameters, kept for audit and debugging. */
+  /** Allowlisted Twilio metadata only (see sanitizeWebhookPayload); never PII. */
   payload: Record<string, string>;
 }
 

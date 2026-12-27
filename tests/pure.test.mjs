@@ -1,0 +1,476 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { withTimeout } from "@/lib/async";
+import { calculateKhataBalance } from "@/lib/orders/khata";
+import {
+  MAX_INBOUND_MEDIA,
+  MAX_INBOUND_TEXT_LENGTH,
+  MAX_ORDER_ADDRESS_LENGTH,
+  MAX_ORDER_ITEM_NAME_LENGTH,
+  MAX_ORDER_QUESTION_LENGTH,
+  MAX_ORDER_QUESTIONS,
+  MAX_WHATSAPP_CHUNKS,
+  MAX_WHATSAPP_MESSAGE_LENGTH,
+} from "@/lib/orders/limits";
+import {
+  extractOrderRef,
+  findItemIssues,
+  isExplicitNewOrderIntent,
+  isKhataBalanceQuery,
+  isKhataIntent,
+  mergeAddedOrderItems,
+  orderRef,
+  parseShopkeeperCommand,
+} from "@/lib/orders/guards";
+import {
+  buildItemGuardQuestions,
+  buildKhataBalanceReply,
+  buildOrderDeliveredReply,
+  buildOrderItemsAddedReply,
+  buildOrderTooManyItemsReply,
+  buildPaymentRecordedReply,
+  buildShopkeeperTotalAcceptedMessage,
+  buildShopUdhaarApprovedAck,
+  buildShopUdhaarPendingAsk,
+  buildShopUdhaarRejectedAck,
+  buildShopUdhaarRejectedWaiting,
+  buildTotalAcceptedUdhaarPendingReply,
+  buildUdhaarApprovedCustomerReply,
+  buildUdhaarRejectedCustomerReply,
+  detectReplyLanguage,
+  replyLanguageFromStored,
+  sanitizeClarifyingQuestions,
+  toStoredLanguage,
+} from "@/lib/orders/conversation";
+import { normalizeOrderDraft } from "@/lib/orders/schemas";
+import {
+  maskPhone,
+  redactSensitiveText,
+  safeSlice,
+  sanitizeProfileName,
+  sanitizeWebhookPayload,
+  truncateText,
+} from "@/lib/privacy";
+import { parseTwilioWhatsAppPayload } from "@/lib/twilio/inbound";
+import { splitWhatsAppText } from "@/lib/twilio/message";
+
+const LANGUAGES = ["hinglish", "hindi", "marathi", "english"];
+
+test("privacy: webhook audit payload keeps allowlisted metadata only", () => {
+  const payload = sanitizeWebhookPayload({
+    MessageSid: "SMMESSAGE1",
+    SmsMessageSid: "SMS1",
+    AccountSid: "AC123",
+    MessageType: "text",
+    MessageStatus: "received",
+    NumMedia: "0",
+    NumSegments: "1",
+    Body: "2 kg atta, 12 MG Road, COD",
+    ProfileName: "Ravi Kumar",
+    From: "whatsapp:+919876543210",
+    To: "whatsapp:+14155238886",
+    MediaUrl0: "https://api.twilio.com/secret-media",
+    extra: "ignored",
+  });
+
+  assert.deepEqual(payload, {
+    MessageSid: "SMMESSAGE1",
+    SmsMessageSid: "SMS1",
+    AccountSid: "AC123",
+    MessageType: "text",
+    MessageStatus: "received",
+    NumMedia: "0",
+    NumSegments: "1",
+  });
+  assert.equal("Body" in payload, false);
+  assert.equal("ProfileName" in payload, false);
+  assert.equal("From" in payload, false);
+  assert.equal("MediaUrl0" in payload, false);
+  assert.deepEqual(sanitizeWebhookPayload({}), {});
+});
+
+test("privacy: phone/email redaction, profile names and safe slicing", () => {
+  assert.equal(maskPhone("+919876543210"), "***3210");
+  assert.equal(maskPhone("123"), "****");
+  const redacted = redactSensitiveText(
+    "send failed to +91 98765 43210 from ravi@example.com",
+  );
+  assert.doesNotMatch(redacted, /98765/);
+  assert.doesNotMatch(redacted, /ravi@example\.com/);
+  assert.match(redacted, /\[redacted-email\]/);
+  assert.match(redacted, /\*\*\*3210/);
+
+  assert.equal(sanitizeProfileName("  Ravi\u0000\n Kumar  "), "Ravi Kumar");
+  assert.equal(sanitizeProfileName("   "), null);
+  assert.equal(sanitizeProfileName(undefined), null);
+  assert.equal(sanitizeProfileName("x".repeat(120)).length, 80);
+
+  assert.equal(safeSlice("a😀b", 2), "a");
+  assert.equal(safeSlice("a😀b", 3), "a😀");
+  assert.equal(truncateText("a😀b", 3), "a…");
+  assert.equal(truncateText("short", 10), "short");
+  assert.equal(truncateText("abcdef", 4), "abc…");
+});
+
+test("inbound parser caps body, profile name and media attachments", () => {
+  const params = {
+    MessageSid: "SM1",
+    From: "whatsapp:+919876543210",
+    ProfileName: `  Ravi\u0007 ${"K".repeat(120)} `,
+    Body: "a".repeat(MAX_INBOUND_TEXT_LENGTH + 500),
+    NumMedia: "8",
+  };
+  for (let i = 0; i < 8; i += 1) {
+    params[`MediaUrl${i}`] = `https://api.twilio.com/media-${i}`;
+    params[`MediaContentType${i}`] = "image/jpeg";
+  }
+  const parsed = parseTwilioWhatsAppPayload(params);
+  assert.ok(parsed);
+  assert.equal(parsed.body.length, MAX_INBOUND_TEXT_LENGTH);
+  assert.equal(parsed.media.length, MAX_INBOUND_MEDIA);
+  assert.equal(parsed.profileName.length, 80);
+  assert.doesNotMatch(parsed.profileName, /[\u0000-\u001f]/);
+  assert.equal(parsed.media.at(-1).url, "https://api.twilio.com/media-4");
+
+  assert.equal(parseTwilioWhatsAppPayload({ From: "whatsapp:+91" }), null);
+  assert.equal(parseTwilioWhatsAppPayload({ MessageSid: "SM1" }), null);
+  const minimal = parseTwilioWhatsAppPayload({ MessageSid: "SM2", From: "whatsapp:+91" });
+  assert.deepEqual(minimal, {
+    messageSid: "SM2",
+    from: "whatsapp:+91",
+    profileName: null,
+    body: "",
+    media: [],
+  });
+});
+
+test("async: withTimeout passes results through and rejects slow work", async () => {
+  assert.equal(await withTimeout(Promise.resolve(42), 100, "fast"), 42);
+  await assert.rejects(
+    withTimeout(new Promise(() => undefined), 10, "slow work"),
+    (error) => error.name === "TimeoutError" && /slow work/.test(error.message),
+  );
+});
+
+test("message splitting: chunks respect limits, boundaries and surrogate pairs", () => {
+  assert.deepEqual(splitWhatsAppText("  hello\r\nworld  "), ["hello\nworld"]);
+  assert.deepEqual(splitWhatsAppText("   "), [""]);
+
+  const lines = Array.from({ length: 20 }, (_, index) => `Line ${index + 1}: ${"x".repeat(40)}`);
+  const body = lines.join("\n");
+  assert.ok(body.length > 600 && body.length <= 4 * 600);
+  const chunks = splitWhatsAppText(body, 600, 4);
+  assert.ok(chunks.length > 1 && chunks.length <= 4);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 600);
+  }
+  assert.equal(chunks.join("\n").replace(/\s+/g, ""), body.replace(/\s+/g, ""));
+  assert.equal(chunks.join("").includes("…"), false);
+
+  const capped = splitWhatsAppText("word ".repeat(3000), 100, 2);
+  assert.equal(capped.length, 2);
+  assert.ok(capped.every((chunk) => chunk.length <= 100));
+  assert.match(capped.at(-1), /…$/);
+
+  const emoji = "😀".repeat(100);
+  const emojiChunks = splitWhatsAppText(emoji, 15, 3);
+  assert.ok(emojiChunks.length <= 3);
+  for (const chunk of emojiChunks) {
+    assert.ok(chunk.length <= 16);
+    assert.doesNotMatch(chunk, /^[\uDC00-\uDFFF]/);
+    assert.doesNotMatch(chunk.replace(/…$/, ""), /[\uD800-\uDBFF]$/);
+  }
+  assert.equal(MAX_WHATSAPP_CHUNKS, 4);
+  assert.equal(MAX_WHATSAPP_MESSAGE_LENGTH, 1500);
+});
+
+test("guards: order refs and shopkeeper commands", () => {
+  assert.equal(orderRef("12345678-90ab-cdef-1234-567890abcdef"), "ABCDEF");
+  assert.equal(orderRef("!!!"), "ORDER");
+  assert.equal(extractOrderRef("delivered #ab12cd please"), "AB12CD");
+  assert.equal(extractOrderRef("no ref here"), null);
+
+  assert.deepEqual(parseShopkeeperCommand("delivered #AB12CD"), {
+    actions: ["deliver"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("Payment received #AB12CD"), {
+    actions: ["record_payment"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("paid"), {
+    actions: ["record_payment"],
+    ref: null,
+  });
+  assert.deepEqual(parseShopkeeperCommand("approve #AB12CD"), {
+    actions: ["approve_udhaar"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("reject #AB12CD"), {
+    actions: ["reject_udhaar"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("udhaar nahi #AB12CD"), {
+    actions: ["reject_udhaar"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("approve and delivered #AB12CD"), {
+    actions: ["approve_udhaar", "deliver"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("उधार मंजूर #AB12CD"), {
+    actions: ["approve_udhaar"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("डिलीवर हो गया #AB12CD"), {
+    actions: ["deliver"],
+    ref: "AB12CD",
+  });
+
+  // Pricing replies are not commands.
+  assert.equal(parseShopkeeperCommand("Sab hai, total 170"), null);
+  assert.equal(parseShopkeeperCommand("atta 60, Parle-G 30, total 90"), null);
+  assert.equal(parseShopkeeperCommand("delivery 20, total 170"), null);
+  assert.equal(parseShopkeeperCommand("x".repeat(201) + " delivered"), null);
+});
+
+test("guards: khata intent, explicit new-order intent and item issues", () => {
+  for (const text of [
+    "mera khata kitna hai",
+    "khata?",
+    "khata batao",
+    "mera udhaar batao",
+    "udhaar kitna hai",
+    "मेरा खाता कितना बाकी है",
+    "माझे खाते किती शिल्लक",
+  ]) {
+    assert.equal(isKhataIntent(text), true, text);
+  }
+  for (const text of [
+    "2 kg atta khata pe",
+    "khata mein add kar do",
+    "2 kg atta",
+    "",
+    "x".repeat(121),
+  ]) {
+    assert.equal(isKhataIntent(text), false, text);
+  }
+  assert.equal(isKhataBalanceQuery("mera khata kitna hai"), true);
+  assert.equal(isKhataBalanceQuery("khata"), false);
+  assert.equal(isKhataBalanceQuery("udhaar"), false);
+  assert.equal(isKhataBalanceQuery("2 kg atta khata pe"), false);
+
+  for (const text of ["naya order bhejo", "alag order", "new order please", "ek aur order"]) {
+    assert.equal(isExplicitNewOrderIntent(text), true, text);
+  }
+  for (const text of ["2 kg atta aur dal", "order kar do", "atta bhejo"]) {
+    assert.equal(isExplicitNewOrderIntent(text), false, text);
+  }
+
+  assert.deepEqual(findItemIssues([{ name: "atta", quantity: 2, unit: "kg" }]), []);
+  const ambiguous = findItemIssues([
+    { name: "saman", quantity: 2, unit: "kg" },
+    { name: "kuch", quantity: null, unit: null },
+  ]);
+  assert.deepEqual(
+    ambiguous.map((issue) => [issue.kind, issue.name]),
+    [
+      ["ambiguous_item", "saman"],
+      ["ambiguous_item", "kuch"],
+    ],
+  );
+  const absurd = findItemIssues([
+    { name: "atta", quantity: 200, unit: "kg" },
+    { name: "Parle-G", quantity: 600, unit: "packet" },
+    { name: "doodh", quantity: 50, unit: "litre" },
+  ]);
+  assert.equal(absurd.length, 2);
+  assert.ok(absurd.every((issue) => issue.kind === "absurd_quantity"));
+  assert.equal(absurd[0].quantity, 200);
+});
+
+test("guards: adding items merges matching quantities and appends the rest", () => {
+  const existing = [
+    { id: "i1", name: "atta", quantity: 2, unit: "kg" },
+    { id: "i2", name: "doodh", quantity: null, unit: "litre" },
+  ];
+  const merged = mergeAddedOrderItems(existing, [
+    { name: "Atta", quantity: 1, unit: "KG", note: null },
+    { name: "doodh", quantity: 1, unit: "litre", note: null },
+    { name: "doodh", quantity: 2, unit: "litre", note: null },
+    { name: "atta", quantity: 1, unit: "packet", note: null },
+    { name: "mirchi", quantity: null, unit: null, note: null },
+    { name: "mirchi", quantity: null, unit: null, note: null },
+  ]);
+
+  assert.deepEqual(merged.updates, [{ id: "i1", quantity: 3 }]);
+  assert.deepEqual(merged.inserts, [
+    { name: "doodh", quantity: 3, unit: "litre", note: null },
+    { name: "atta", quantity: 1, unit: "packet", note: null },
+    { name: "mirchi", quantity: null, unit: null, note: null },
+    { name: "mirchi", quantity: null, unit: null, note: null },
+  ]);
+});
+
+test("conversation: stored language distinguishes Devanagari Hindi from Hinglish", () => {
+  assert.equal(toStoredLanguage("hinglish"), "hi-Latn-IN");
+  assert.equal(toStoredLanguage("hindi"), "hi-IN");
+  assert.equal(toStoredLanguage("marathi"), "mr-IN");
+  assert.equal(toStoredLanguage("english"), "en-IN");
+
+  assert.equal(replyLanguageFromStored("hi-Latn-IN"), "hinglish");
+  assert.equal(replyLanguageFromStored("hi-latn-in"), "hinglish");
+  assert.equal(replyLanguageFromStored("hi-IN"), "hindi");
+  assert.equal(replyLanguageFromStored("mr-IN"), "marathi");
+  assert.equal(replyLanguageFromStored("en-IN"), "english");
+  assert.equal(replyLanguageFromStored("unknown"), "hinglish");
+
+  assert.equal(detectReplyLanguage("2 kg atta bhej do"), "hinglish");
+  assert.equal(detectReplyLanguage("2 किलो आटा भेज दीजिए"), "hindi");
+  assert.equal(detectReplyLanguage("मला 2 किलो आटा पाहिजे"), "marathi");
+  assert.equal(detectReplyLanguage("Please send 2 kg rice"), "english");
+  assert.equal(detectReplyLanguage("haan ji"), null);
+});
+
+test("conversation: model clarifying questions are localised, capped and validated", () => {
+  const hinglish = sanitizeClarifyingQuestions(
+    ["Kaunsa atta chahiye?", "आटा कितना चाहिए?", "Kaunsa atta chahiye?"],
+    "hinglish",
+  );
+  assert.equal(hinglish.length, 2);
+  assert.equal(hinglish[0], "Kaunsa atta chahiye?");
+  assert.doesNotMatch(hinglish[1], /[\u0900-\u097F]/);
+  assert.match(hinglish[1], /unclear/i);
+
+  const hindi = sanitizeClarifyingQuestions(
+    ["How much atta?", "आटा कितना चाहिए?"],
+    "hindi",
+  );
+  assert.equal(hindi.length, 2);
+  assert.match(hindi[0], /[\u0900-\u097F]/);
+  assert.equal(hindi[1], "आटा कितना चाहिए?");
+
+  const english = sanitizeClarifyingQuestions(["आटा कितना?"], "english");
+  assert.doesNotMatch(english[0], /[\u0900-\u097F]/);
+  assert.match(english[0], /unclear/i);
+
+  const capped = sanitizeClarifyingQuestions(
+    Array.from({ length: MAX_ORDER_QUESTIONS + 4 }, (_, index) => `Question ${index}?`),
+    "english",
+  );
+  assert.equal(capped.length, MAX_ORDER_QUESTIONS);
+
+  const longQuestion = sanitizeClarifyingQuestions(["a".repeat(500)], "english");
+  assert.ok(longQuestion[0].length <= MAX_ORDER_QUESTION_LENGTH);
+
+  const guardQuestions = buildItemGuardQuestions(
+    [
+      { kind: "ambiguous_item", name: "saman" },
+      { kind: "absurd_quantity", name: "atta", quantity: 200, unit: "kg" },
+    ],
+    "hinglish",
+  );
+  assert.equal(guardQuestions.length, 2);
+  assert.match(guardQuestions[0], /saman/);
+  assert.match(guardQuestions[1], /atta/);
+  assert.match(guardQuestions[1], /200 kg/);
+  assert.match(buildItemGuardQuestions(findItemIssues([{ name: "kuch", quantity: 1, unit: "kg" }]), "hindi")[0], /[\u0900-\u097F]/);
+});
+
+test("conversation: new completion, udhaar and add-item replies exist in all languages", () => {
+  for (const language of LANGUAGES) {
+    const replies = [
+      buildTotalAcceptedUdhaarPendingReply(language, "ABC123"),
+      buildUdhaarApprovedCustomerReply({ total: 170, balance: 170, orderRef: "ABC123", language }),
+      buildUdhaarRejectedCustomerReply(language, "ABC123"),
+      buildOrderDeliveredReply("ABC123", language),
+      buildPaymentRecordedReply(170, language, "ABC123"),
+      buildKhataBalanceReply(170.5, language),
+      buildShopUdhaarPendingAsk("ABC123", language),
+      buildShopUdhaarApprovedAck({ ref: "ABC123", total: 170, balance: 170, language }),
+      buildShopUdhaarRejectedAck("ABC123", language),
+      buildShopUdhaarRejectedWaiting("ABC123", language),
+      buildOrderItemsAddedReply({
+        items: [{ name: "atta", quantity: 2, unit: "kg" }],
+        orderRef: "ABC123",
+        language,
+      }),
+      buildOrderTooManyItemsReply(25, language),
+      buildShopkeeperTotalAcceptedMessage({
+        customerName: "Ravi",
+        customerPhone: "+919876543210",
+        total: 170,
+        deliveryAddress: "12 MG Road, Pune",
+        paymentMode: "udhaar",
+        orderRef: "ABC123",
+        language,
+        udhaarPending: true,
+      }),
+    ];
+    for (const reply of replies) {
+      assert.ok(typeof reply === "string" && reply.length > 0, `${language}: empty reply`);
+      assert.doesNotMatch(reply, /\{[a-zA-Z]+\}/, `${language}: unreplaced placeholder in ${reply}`);
+    }
+    assert.match(replies[6], /ABC123/);
+    assert.match(replies[7], /170/);
+  }
+
+  const acceptedWithUdhaar = buildShopkeeperTotalAcceptedMessage({
+    customerName: "Ravi",
+    customerPhone: "+919876543210",
+    total: 170,
+    orderRef: "ABC123",
+    language: "hinglish",
+    udhaarPending: true,
+  });
+  assert.match(acceptedWithUdhaar, /approve #ABC123/);
+  assert.match(acceptedWithUdhaar, /reject #ABC123/);
+
+  const acceptedWithoutUdhaar = buildShopkeeperTotalAcceptedMessage({
+    customerName: "Ravi",
+    customerPhone: "+919876543210",
+    total: 170,
+    orderRef: "ABC123",
+    language: "hinglish",
+  });
+  assert.doesNotMatch(acceptedWithoutUdhaar, /approve #ABC123/);
+});
+
+test("schemas: draft normalisation truncates oversized model fields", () => {
+  const draft = normalizeOrderDraft({
+    items: [
+      {
+        name: "a".repeat(MAX_ORDER_ITEM_NAME_LENGTH + 50),
+        quantity: 1,
+        unit: "kg",
+        note: "n".repeat(500),
+      },
+    ],
+    unclear: Array.from({ length: 12 }, (_, index) => `Question ${index} ${"x".repeat(400)}`),
+    deliveryAddress: "A".repeat(MAX_ORDER_ADDRESS_LENGTH + 50),
+    paymentMode: "COD",
+    deliveryTime: "b".repeat(500),
+  });
+
+  assert.equal(draft.items.length, 1);
+  assert.ok(draft.items[0].name.length <= MAX_ORDER_ITEM_NAME_LENGTH);
+  assert.ok(draft.items[0].note.length <= 200);
+  assert.ok(draft.deliveryAddress.length <= MAX_ORDER_ADDRESS_LENGTH);
+  assert.ok(draft.deliveryTime.length <= 160);
+  assert.equal(draft.unclear.length, MAX_ORDER_QUESTIONS);
+  assert.ok(draft.unclear.every((question) => question.length <= MAX_ORDER_QUESTION_LENGTH));
+  assert.equal(draft.paymentMode, "cash");
+});
+
+test("khata balance: udhaar minus payments, rounded to paise", () => {
+  assert.equal(calculateKhataBalance([]), 0);
+  assert.equal(
+    calculateKhataBalance([
+      { type: "udhaar", amount: 170.5 },
+      { type: "udhaar", amount: 99.25 },
+      { type: "payment", amount: 100 },
+    ]),
+    169.75,
+  );
+});

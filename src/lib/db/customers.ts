@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { PaymentMode } from "@/lib/orders/types";
+import { sanitizeProfileName } from "@/lib/privacy";
 import { dbError, isUniqueViolation, type DbClient } from "./client";
 import type { CustomerRow } from "./types";
 
@@ -11,16 +12,16 @@ export interface EnsureCustomerInput {
   /** WhatsApp profile name, when Twilio sent one. */
   name: string | null;
   /**
-   * Language detected from the current message ("hi-IN", "mr-IN", "en-IN").
-   * Stored as a preference; null leaves the existing preference unchanged.
+   * Language detected from the current message ("hi-IN" Devanagari Hindi,
+   * "hi-Latn-IN" Roman Hinglish, "mr-IN", "en-IN"). Stored as a preference;
+   * null leaves the existing preference unchanged.
    */
   language: string | null;
 }
 
 function cleanName(name: string | null): string | null {
   if (!name) return null;
-  const trimmed = name.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return sanitizeProfileName(name);
 }
 
 /**

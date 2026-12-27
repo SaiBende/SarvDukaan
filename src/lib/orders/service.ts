@@ -2,12 +2,15 @@ import "server-only";
 
 import {
   acceptPricedOrder,
+  addItemsToConfirmedOrder,
+  approveOrderUdhaar,
   cancelActiveOrder,
   cancelDraftOrder,
   cancelPricedOrder,
   confirmDraftOrder,
   countRecentWebhookEvents,
   createDraftOrder,
+  deleteKhataEntriesForOrder,
   ensureCustomer,
   ensureShop,
   expireStaleOrdersForCustomer,
@@ -16,7 +19,12 @@ import {
   findConfirmedOrdersForShop,
   findCustomerById,
   findLastReorderableOrder,
+  findOrdersForShopCommands,
+  getKhataBalance,
+  markOrderDelivered,
   priceOrder,
+  recordOrderPayment,
+  rejectOrderUdhaar,
   reopenPricedOrder,
   replaceDraftOrderItems,
   savePricingDraft,
@@ -34,19 +42,28 @@ import {
   buildConfirmedOrderReply,
   buildDeliveryTimeUnclearQuestion,
   buildErrorMessage,
+  buildItemGuardQuestions,
   buildItemsReply,
+  buildKhataBalanceReply,
   buildMediaUnsupportedReply,
   buildNoPendingPricingReply,
   buildNoPreviousOrderReply,
   buildOrderAcceptedReply,
+  buildOrderDeliveredReply,
   buildOrderDetailsUpdatedReply,
   buildOrderInProgressReply,
+  buildOrderItemsAddedReply,
   buildOrderReviewReply,
   buildOrderStatusReply,
+  buildOrderTooManyItemsReply,
+  buildPaymentRecordedReply,
   buildPaymentSavedReply,
   buildPricedBillReply,
   buildPricingIssuesQuestions,
   buildPricingQuestionsReply,
+  buildShopCommandNeedsAccepted,
+  buildShopCommandNoMatching,
+  buildShopDeliveredAck,
   buildShopkeeperMediaUnsupportedReply,
   buildShopkeeperNewOrderMessage,
   buildShopkeeperOrderCancelledMessage,
@@ -56,8 +73,18 @@ import {
   buildShopkeeperPricingPrompt,
   buildShopkeeperTotalAcceptedMessage,
   buildShopkeeperTotalRejectedMessage,
+  buildShopPaymentAck,
+  buildShopUdhaarApprovedAck,
+  buildShopUdhaarApproveBeforeDeliver,
+  buildShopUdhaarNotPending,
+  buildShopUdhaarPendingAsk,
+  buildShopUdhaarRejectedAck,
+  buildShopUdhaarRejectedWaiting,
   buildTotalAcceptedReply,
+  buildTotalAcceptedUdhaarPendingReply,
   buildTotalRejectedReply,
+  buildUdhaarApprovedCustomerReply,
+  buildUdhaarRejectedCustomerReply,
   buildVoiceEmptyReply,
   buildVoiceTranscriptionFailedReply,
   classifyCustomerIntent,
@@ -70,20 +97,34 @@ import {
   isOrderStatusIntent,
   isPureGreeting,
   replyLanguageFromStored,
+  sanitizeClarifyingQuestions,
   toStoredLanguage,
   type MissingCheckoutField,
   type ReplyLanguage,
 } from "@/lib/orders/conversation";
 import {
   extractOrderRef,
+  findItemIssues,
   isCheckoutChangeIntent,
+  isExplicitNewOrderIntent,
+  isKhataBalanceQuery,
+  isKhataIntent,
   isReorderIntent,
   mentionsCardPayment,
+  mergeAddedOrderItems,
   orderRef as makeOrderRef,
+  parseShopkeeperCommand,
   paymentModeFromText,
   sanitizeDeliveryAddress,
   validateDeliveryTime,
+  type ShopkeeperAction,
+  type ShopkeeperCommand,
 } from "@/lib/orders/guards";
+import {
+  MAX_INBOUND_TEXT_LENGTH,
+  MAX_ORDER_ITEMS,
+  MAX_ORDER_QUESTIONS,
+} from "@/lib/orders/limits";
 import {
   hasPricingData,
   mergeOrderPricing,
@@ -97,6 +138,11 @@ import {
   voiceMediaFilename,
 } from "@/lib/orders/voice";
 import { normalizeWhatsAppPhone } from "@/lib/phone";
+import {
+  redactSensitiveText,
+  safeSlice,
+  sanitizeProfileName,
+} from "@/lib/privacy";
 import { extractOrderItems, extractOrderPricing } from "@/lib/sarvam/llm";
 import { transcribeAudio } from "@/lib/sarvam/stt";
 import {
@@ -139,7 +185,8 @@ async function replyToShopkeeper(shop: ShopRow, body: string): Promise<void> {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return safeSlice(redactSensitiveText(raw), 1000);
 }
 
 function shopReplyLanguage(shop: ShopRow): ReplyLanguage {
@@ -150,7 +197,22 @@ function customerDisplayName(
   customer: CustomerRow,
   message: InboundWhatsAppMessage,
 ): string | null {
-  return customer.name ?? message.profileName ?? null;
+  return (
+    sanitizeProfileName(customer.name) ??
+    sanitizeProfileName(message.profileName) ??
+    null
+  );
+}
+
+function effectiveUdhaarStatus(
+  order: Order,
+): "pending" | "approved" | "rejected" | null {
+  if (order.paymentMode !== "udhaar") return null;
+  return order.udhaarStatus ?? "pending";
+}
+
+function effectivePaymentStatus(order: Order): "pending" | "paid" | "udhaar" {
+  return order.paymentStatus ?? "pending";
 }
 
 interface CheckoutDetails {
@@ -431,8 +493,8 @@ export async function processInboundWhatsAppMessage(
       const shopkeeperPhone = normalizeWhatsAppPhone(serverEnv.shopkeeperPhone());
       const isShopkeeper = senderPhone === shopkeeperPhone;
       const audio = findVoiceMedia(message.media);
-      let text = message.body.trim();
-      let detected = detectReplyLanguage(message.body);
+      let text = safeSlice(message.body.trim(), MAX_INBOUND_TEXT_LENGTH);
+      let detected = detectReplyLanguage(text);
 
       if (audio) {
         const transcription = await transcribeInboundVoice(message, audio);
@@ -440,7 +502,7 @@ export async function processInboundWhatsAppMessage(
           await replyToVoiceFallback(db, message, isShopkeeper, "failed");
           return;
         }
-        text = transcription.transcript;
+        text = safeSlice(transcription.transcript, MAX_INBOUND_TEXT_LENGTH);
         if (!text) {
           console.info("[orders] voice note transcript empty", {
             messageSid: message.messageSid,
@@ -518,6 +580,13 @@ async function handleShopkeeperMessage(
 ): Promise<void> {
   const { shop, language, text } = ctx;
   await expireStaleOrdersForShop(db, shop.id);
+
+  const command = parseShopkeeperCommand(text);
+  if (command) {
+    await handleShopkeeperCommand(db, ctx, command);
+    return;
+  }
+
   const pendingOrders = await findConfirmedOrdersForShop(db, shop.id);
   if (pendingOrders.length === 0) {
     await replyToShopkeeper(shop, buildNoPendingPricingReply(language));
@@ -555,6 +624,214 @@ async function handleShopkeeperMessage(
   }
 
   await priceConfirmedOrder(db, { ...ctx, order, pendingRefs });
+}
+
+function selectShopCommandTarget(
+  orders: readonly Order[],
+  actions: readonly ShopkeeperAction[],
+): Order | null {
+  const wantsUdhaar =
+    actions.includes("approve_udhaar") || actions.includes("reject_udhaar");
+  if (wantsUdhaar) {
+    const wantsApprove = actions.includes("approve_udhaar");
+    return (
+      orders.find((order) => {
+        if (order.status !== "accepted" || order.paymentMode !== "udhaar") {
+          return false;
+        }
+        const status = effectiveUdhaarStatus(order);
+        return wantsApprove ? status !== "approved" : status === "pending";
+      }) ?? null
+    );
+  }
+
+  if (actions.includes("deliver")) {
+    const accepted = orders.filter((order) => order.status === "accepted");
+    const ready = accepted.find(
+      (order) =>
+        order.paymentMode !== "udhaar" ||
+        effectiveUdhaarStatus(order) === "approved",
+    );
+    return ready ?? accepted[0] ?? null;
+  }
+
+  if (actions.includes("record_payment")) {
+    const candidates = orders.filter(
+      (order) =>
+        (order.status === "accepted" || order.status === "delivered") &&
+        effectivePaymentStatus(order) !== "paid",
+    );
+    const ready = candidates.find(
+      (order) =>
+        order.paymentMode !== "udhaar" ||
+        effectiveUdhaarStatus(order) === "approved",
+    );
+    return ready ?? candidates[0] ?? null;
+  }
+
+  return null;
+}
+
+async function handleShopkeeperCommand(
+  db: DbClient,
+  ctx: ShopkeeperContext,
+  command: ShopkeeperCommand,
+): Promise<void> {
+  const { shop, language } = ctx;
+  const orders = await findOrdersForShopCommands(db, shop.id);
+  const target = command.ref
+    ? (orders.find((order) => makeOrderRef(order.id) === command.ref) ?? null)
+    : selectShopCommandTarget(orders, command.actions);
+
+  if (!target) {
+    await replyToShopkeeper(shop, buildShopCommandNoMatching(language));
+    return;
+  }
+  if (target.status === "confirmed" || target.status === "priced") {
+    await replyToShopkeeper(shop, buildShopCommandNeedsAccepted(language));
+    return;
+  }
+  if (target.status !== "accepted" && target.status !== "delivered") {
+    await replyToShopkeeper(shop, buildShopCommandNoMatching(language));
+    return;
+  }
+
+  const customer = await findCustomerById(db, target.customerId);
+  if (!customer) throw new Error("Customer not found for order");
+  const customerLanguage = replyLanguageFromStored(customer.language);
+  const customerBlocks: string[] = [];
+  const shopBlocks: string[] = [];
+  const addShopBlock = (block: string) => {
+    if (block && !shopBlocks.includes(block)) shopBlocks.push(block);
+  };
+  let order = target;
+  const { actions } = command;
+
+  if (actions.includes("approve_udhaar") || actions.includes("reject_udhaar")) {
+    const ref = makeOrderRef(order.id);
+    if (order.status !== "accepted" || order.paymentMode !== "udhaar") {
+      await replyToShopkeeper(shop, buildShopUdhaarNotPending(ref, language));
+      return;
+    }
+    const udhaarStatus = effectiveUdhaarStatus(order);
+    if (actions.includes("reject_udhaar")) {
+      if (udhaarStatus !== "pending") {
+        await replyToShopkeeper(shop, buildShopUdhaarNotPending(ref, language));
+        return;
+      }
+      order = await rejectOrderUdhaar(db, order.id);
+      const rejectedRef = makeOrderRef(order.id);
+      customerBlocks.push(
+        buildUdhaarRejectedCustomerReply(customerLanguage, rejectedRef),
+      );
+      addShopBlock(buildShopUdhaarRejectedAck(rejectedRef, language));
+      console.info("[orders] udhaar rejected", {
+        orderId: order.id,
+        ref: rejectedRef,
+      });
+    } else {
+      if (udhaarStatus === "approved") {
+        await replyToShopkeeper(shop, buildShopUdhaarNotPending(ref, language));
+        return;
+      }
+      order = await approveOrderUdhaar(db, order.id);
+      const approvedRef = makeOrderRef(order.id);
+      const balance = await getKhataBalance(db, order.customerId);
+      const total = order.total ?? 0;
+      customerBlocks.push(
+        buildUdhaarApprovedCustomerReply({
+          total,
+          balance,
+          orderRef: approvedRef,
+          language: customerLanguage,
+        }),
+      );
+      addShopBlock(
+        buildShopUdhaarApprovedAck({
+          ref: approvedRef,
+          total,
+          balance,
+          language,
+        }),
+      );
+      console.info("[orders] udhaar approved", {
+        orderId: order.id,
+        ref: approvedRef,
+      });
+    }
+  }
+
+  if (actions.includes("record_payment")) {
+    const ref = makeOrderRef(order.id);
+    const total = order.total ?? 0;
+    if (effectivePaymentStatus(order) === "paid") {
+      addShopBlock(buildShopPaymentAck({ ref, total, language }));
+    } else if (
+      order.paymentMode === "udhaar" &&
+      effectiveUdhaarStatus(order) !== "approved"
+    ) {
+      addShopBlock(
+        effectiveUdhaarStatus(order) === "rejected"
+          ? buildShopUdhaarRejectedWaiting(ref, language)
+          : buildShopUdhaarApproveBeforeDeliver(ref, language),
+      );
+    } else {
+      order = await recordOrderPayment(db, order.id);
+      const paidRef = makeOrderRef(order.id);
+      customerBlocks.push(
+        buildPaymentRecordedReply(total, customerLanguage, paidRef),
+      );
+      addShopBlock(buildShopPaymentAck({ ref: paidRef, total, language }));
+      console.info("[orders] payment recorded", {
+        orderId: order.id,
+        ref: paidRef,
+      });
+    }
+  }
+
+  if (actions.includes("deliver")) {
+    const ref = makeOrderRef(order.id);
+    if (order.status === "delivered") {
+      addShopBlock(buildShopDeliveredAck(ref, language));
+    } else if (order.status !== "accepted") {
+      addShopBlock(buildShopCommandNeedsAccepted(language));
+    } else if (
+      order.paymentMode === "udhaar" &&
+      effectiveUdhaarStatus(order) !== "approved"
+    ) {
+      addShopBlock(
+        effectiveUdhaarStatus(order) === "rejected"
+          ? buildShopUdhaarRejectedWaiting(ref, language)
+          : buildShopUdhaarApproveBeforeDeliver(ref, language),
+      );
+    } else {
+      order = await markOrderDelivered(db, order.id);
+      const deliveredRef = makeOrderRef(order.id);
+      customerBlocks.push(
+        buildOrderDeliveredReply(deliveredRef, customerLanguage),
+      );
+      addShopBlock(buildShopDeliveredAck(deliveredRef, language));
+      console.info("[orders] order marked delivered", {
+        orderId: order.id,
+        ref: deliveredRef,
+      });
+    }
+  }
+
+  if (customerBlocks.length > 0) {
+    try {
+      await replyToCustomer(customer, customerBlocks.join("\n\n"));
+    } catch (error) {
+      console.error("[orders] failed to notify customer about shopkeeper command", {
+        orderId: order.id,
+        error: errorMessage(error),
+      });
+    }
+  }
+
+  if (shopBlocks.length > 0) {
+    await replyToShopkeeper(shop, shopBlocks.join("\n\n"));
+  }
 }
 
 async function priceConfirmedOrder(
@@ -662,7 +939,7 @@ async function priceConfirmedOrder(
     await replyToShopkeeper(
       shop,
       buildShopkeeperPricingAck({
-        customerName: customer.name,
+        customerName: customerDisplayName(customer, message),
         customerPhone: customer.phone,
         deliveryCharge: priced.deliveryCharge,
         total: priced.total ?? resolution.pricing.total,
@@ -682,9 +959,154 @@ async function priceConfirmedOrder(
 
 function activeOrderStatusReply(order: Order, language: ReplyLanguage): string {
   const ref = makeOrderRef(order.id);
+  if (order.status === "accepted" && order.paymentMode === "udhaar") {
+    const udhaarStatus = effectiveUdhaarStatus(order);
+    if (udhaarStatus === "pending") {
+      return buildTotalAcceptedUdhaarPendingReply(language, ref);
+    }
+    if (udhaarStatus === "rejected") {
+      return buildUdhaarRejectedCustomerReply(language, ref);
+    }
+  }
   return order.status === "accepted"
     ? buildOrderAcceptedReply(language, ref)
     : buildOrderInProgressReply(language, ref);
+}
+
+async function handleKhataBalanceQuery(
+  db: DbClient,
+  ctx: CustomerContext,
+): Promise<void> {
+  const balance = await getKhataBalance(db, ctx.customer.id);
+  await replyToCustomer(
+    ctx.customer,
+    buildKhataBalanceReply(balance, ctx.language),
+  );
+}
+
+/**
+ * Adds newly requested items to a confirmed order that the shopkeeper has not
+ * priced yet, instead of starting a separate order. The item list stays capped
+ * and deterministic item guards/localised clarifications still apply.
+ */
+async function addItemsToConfirmedOrderFlow(
+  db: DbClient,
+  ctx: CustomerContext,
+  order: Order,
+  extracted: OrderDraft,
+  messageText: string,
+): Promise<void> {
+  const { shop, customer, language, message } = ctx;
+  const previous = checkoutFromOrder(order);
+  const resolved = resolveCheckout(
+    extracted,
+    previous,
+    customer,
+    messageText,
+    language,
+  );
+
+  if (resolved.questions.length > 0) {
+    await replyToCustomer(customer, resolved.questions.join("\n"));
+    return;
+  }
+
+  const issues = findItemIssues(extracted.items);
+  if (issues.length > 0) {
+    await replyToCustomer(
+      customer,
+      buildItemsReply({
+        items: [],
+        questions: buildItemGuardQuestions(issues, language),
+        language,
+      }),
+    );
+    return;
+  }
+
+  const mergedPreview = mergeAddedOrderItems(
+    order.items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+    })),
+    extracted.items,
+  );
+  if (order.items.length + mergedPreview.inserts.length > MAX_ORDER_ITEMS) {
+    await replyToCustomer(
+      customer,
+      buildOrderTooManyItemsReply(MAX_ORDER_ITEMS, language),
+    );
+    return;
+  }
+
+  const nextCheckout = resolved.checkout;
+  const checkoutDidChange = checkoutChanged(previous, nextCheckout);
+  let updated = order;
+
+  if (checkoutDidChange) {
+    updated = await updateOrderCheckoutDetails(db, order.id, {
+      deliveryAddress: nextCheckout.deliveryAddress,
+      paymentMode: nextCheckout.paymentMode,
+      deliveryTime: nextCheckout.deliveryTime,
+    });
+    await saveCustomerCheckoutDefaults(db, customer, nextCheckout);
+  }
+
+  updated = await addItemsToConfirmedOrder(db, {
+    orderId: order.id,
+    items: extracted.items,
+  });
+
+  console.info("[orders] items added to confirmed order", {
+    orderId: updated.id,
+    addedCount: extracted.items.length,
+    itemCount: updated.items.length,
+  });
+
+  try {
+    await replyToShopkeeper(
+      shop,
+      buildShopkeeperOrderUpdatedMessage({
+        customerName: customerDisplayName(customer, message),
+        customerPhone: customer.phone,
+        items: updated.items,
+        deliveryAddress: updated.deliveryAddress,
+        paymentMode: updated.paymentMode,
+        deliveryTime: updated.deliveryTime,
+        orderRef: makeOrderRef(updated.id),
+        language: shopReplyLanguage(shop),
+      }),
+    );
+  } catch (error) {
+    console.error("[orders] failed to notify shopkeeper about added items", {
+      orderId: updated.id,
+      messageSid: message.messageSid,
+      error: errorMessage(error),
+    });
+  }
+
+  const blocks: string[] = [];
+  if (checkoutDidChange) {
+    blocks.push(
+      buildOrderDetailsUpdatedReply({
+        orderRef: makeOrderRef(updated.id),
+        deliveryAddress: updated.deliveryAddress,
+        paymentMode: updated.paymentMode,
+        deliveryTime: updated.deliveryTime,
+        language,
+      }),
+    );
+  }
+  blocks.push(
+    buildOrderItemsAddedReply({
+      items: extracted.items,
+      orderRef: makeOrderRef(updated.id),
+      language,
+    }),
+  );
+  await replyToCustomer(customer, blocks.join("\n\n"));
 }
 
 async function handleCustomerMessage(
@@ -695,6 +1117,18 @@ async function handleCustomerMessage(
 
   await expireStaleOrdersForCustomer(db, customer.id);
   const activeOrder = await findActiveOrder(db, customer.id);
+
+  if (text && isKhataIntent(text)) {
+    // While a draft/priced order still needs the customer's payment choice, a
+    // bare "khata"/"udhaar" reply answers that prompt instead of querying the
+    // khata balance. Explicit questions like "mera khata kitna hai" always work.
+    const choosingPayment =
+      activeOrder?.status === "draft" || activeOrder?.status === "priced";
+    if (!choosingPayment || isKhataBalanceQuery(text)) {
+      await handleKhataBalanceQuery(db, ctx);
+      return;
+    }
+  }
 
   if (activeOrder?.status === "draft") {
     await handleDraftReply(db, ctx, activeOrder, text);
@@ -749,6 +1183,50 @@ async function handleCustomerMessage(
       return;
     }
 
+    // While an order is confirmed (not priced yet), new item messages add to
+    // that order. An explicit "new order" message or an accepted order still
+    // starts a fresh order.
+    if (
+      activeConfirmed.status === "confirmed" &&
+      !isExplicitNewOrderIntent(text)
+    ) {
+      const extracted = await extractOrderItems(text, {
+        previousCheckout: checkoutFromOrder(activeConfirmed),
+      });
+      const hasItems = extracted.items.length > 0;
+      const hasCheckoutIntent =
+        hasExplicitCheckout(extracted, text) ||
+        isCheckoutChangeIntent(text) ||
+        mentionsCardPayment(text);
+
+      if (!hasItems) {
+        if (hasCheckoutIntent) {
+          await applyCheckoutEditToActiveOrder(
+            db,
+            ctx,
+            activeConfirmed,
+            extracted,
+            text,
+          );
+          return;
+        }
+        await replyToCustomer(
+          customer,
+          activeOrderStatusReply(activeConfirmed, language),
+        );
+        return;
+      }
+
+      await addItemsToConfirmedOrderFlow(
+        db,
+        ctx,
+        activeConfirmed,
+        extracted,
+        text,
+      );
+      return;
+    }
+
     if (isCheckoutChangeIntent(text) || mentionsCardPayment(text)) {
       const extracted = await extractOrderItems(text, {
         previousCheckout: checkoutFromOrder(activeConfirmed),
@@ -791,6 +1269,7 @@ async function handleCustomerMessage(
 
 function isDraftItemsConfirmable(draft: Order): boolean {
   if (draft.items.length === 0 || draft.pendingQuestions.length > 0) return false;
+  if (findItemIssues(draft.items).length > 0) return false;
 
   return draft.items.every(
     (item) =>
@@ -802,17 +1281,48 @@ function isDraftItemsConfirmable(draft: Order): boolean {
 }
 
 /**
- * Uses the model's clarifying questions when it returned any; otherwise fills
- * in questions for items still missing a quantity or unit.
+ * Deterministic fallback questions: item guards (#19) plus missing
+ * quantity/unit prompts, deduplicated and capped.
+ */
+function itemFallbackQuestions(
+  items: readonly Pick<OrderItemDraft, "name" | "quantity" | "unit">[],
+  language: ReplyLanguage,
+): string[] {
+  return mergeQuestions(
+    buildItemGuardQuestions(findItemIssues(items), language),
+    deriveMissingDetailQuestions([...items], language),
+  ).slice(0, MAX_ORDER_QUESTIONS);
+}
+
+/**
+ * Uses the model's clarifying questions (validated/localised to the reply
+ * language) when it returned any; otherwise fills in localised questions for
+ * item guards and items still missing a quantity or unit.
  */
 function resolveQuestions(draft: OrderDraft, language: ReplyLanguage): string[] {
-  if (draft.unclear.length > 0) return draft.unclear;
-  return deriveMissingDetailQuestions(draft.items, language);
+  const unclear = sanitizeClarifyingQuestions(draft.unclear, language);
+  const guardQuestions = buildItemGuardQuestions(
+    findItemIssues(draft.items),
+    language,
+  );
+  if (unclear.length > 0) {
+    return mergeQuestions(guardQuestions, unclear).slice(0, MAX_ORDER_QUESTIONS);
+  }
+  return itemFallbackQuestions(draft.items, language);
 }
 
 function orderDraftQuestions(draft: Order, language: ReplyLanguage): string[] {
-  if (draft.pendingQuestions.length > 0) return draft.pendingQuestions;
-  return deriveMissingDetailQuestions(draft.items, language);
+  const guardQuestions = buildItemGuardQuestions(
+    findItemIssues(draft.items),
+    language,
+  );
+  if (draft.pendingQuestions.length > 0) {
+    return mergeQuestions(draft.pendingQuestions, guardQuestions).slice(
+      0,
+      MAX_ORDER_QUESTIONS,
+    );
+  }
+  return itemFallbackQuestions(draft.items, language);
 }
 
 function itemsAsDrafts(items: Order["items"]): OrderItemDraft[] {
@@ -1199,25 +1709,50 @@ async function applyCheckoutEditToActiveOrder(
     });
     await saveCustomerCheckoutDefaults(db, customer, next);
 
+    // Switching an accepted udhaar order to COD/UPI cancels the khata charge
+    // so the customer's balance reflects only approved udhaar orders.
+    if (order.paymentMode === "udhaar" && updated.paymentMode !== "udhaar") {
+      try {
+        await deleteKhataEntriesForOrder(db, updated.id);
+      } catch (error) {
+        console.error("[orders] failed to remove khata entries after payment change", {
+          orderId: updated.id,
+          error: errorMessage(error),
+        });
+      }
+    }
+
     console.info("[orders] active order checkout details updated", {
       orderId: order.id,
       status: order.status,
+      previousPaymentMode: order.paymentMode,
+      paymentMode: updated.paymentMode,
     });
 
+    const shopLanguage = shopReplyLanguage(shop);
+    const updatedRef = makeOrderRef(updated.id);
+    const updatedBlocks = [
+      buildShopkeeperOrderUpdatedMessage({
+        customerName: customerDisplayName(customer, ctx.message),
+        customerPhone: customer.phone,
+        items: updated.items,
+        deliveryAddress: updated.deliveryAddress,
+        paymentMode: updated.paymentMode,
+        deliveryTime: updated.deliveryTime,
+        orderRef: updatedRef,
+        language: shopLanguage,
+      }),
+    ];
+    if (
+      updated.status === "accepted" &&
+      updated.paymentMode === "udhaar" &&
+      effectiveUdhaarStatus(updated) === "pending"
+    ) {
+      updatedBlocks.push(buildShopUdhaarPendingAsk(updatedRef, shopLanguage));
+    }
+
     try {
-      await replyToShopkeeper(
-        shop,
-        buildShopkeeperOrderUpdatedMessage({
-          customerName: customerDisplayName(customer, ctx.message),
-          customerPhone: customer.phone,
-          items: updated.items,
-          deliveryAddress: updated.deliveryAddress,
-          paymentMode: updated.paymentMode,
-          deliveryTime: updated.deliveryTime,
-          orderRef: makeOrderRef(updated.id),
-          language: shopReplyLanguage(shop),
-        }),
-      );
+      await replyToShopkeeper(shop, updatedBlocks.join("\n\n"));
     } catch (error) {
       console.error("[orders] failed to notify shopkeeper about updated details", {
         orderId: updated.id,
@@ -1437,9 +1972,17 @@ async function acceptPricedOrderAndNotify(
     total,
   });
 
+  const paymentMode = accepted.paymentMode ?? order.paymentMode;
+  const udhaarPending =
+    paymentMode === "udhaar" && effectiveUdhaarStatus(accepted) !== "approved";
+
   let customerReplyError: unknown = null;
   try {
-    await replyToCustomer(customer, buildTotalAcceptedReply(language, ref));
+    const customerBlocks = [buildTotalAcceptedReply(language, ref)];
+    if (udhaarPending) {
+      customerBlocks.push(buildTotalAcceptedUdhaarPendingReply(language, ref));
+    }
+    await replyToCustomer(customer, customerBlocks.join("\n\n"));
   } catch (error) {
     customerReplyError = error;
   }
@@ -1452,10 +1995,11 @@ async function acceptPricedOrderAndNotify(
         customerPhone: customer.phone,
         total,
         deliveryAddress: accepted.deliveryAddress ?? order.deliveryAddress,
-        paymentMode: accepted.paymentMode ?? order.paymentMode,
+        paymentMode,
         deliveryTime: accepted.deliveryTime ?? order.deliveryTime,
         orderRef: ref,
         language: shopReplyLanguage(shop),
+        udhaarPending,
       }),
     );
   } catch (error) {

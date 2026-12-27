@@ -1,4 +1,10 @@
-import type { OrderStatus, PaymentMode } from "@/lib/orders/types";
+import type {
+  KhataEntryType,
+  OrderStatus,
+  PaymentMode,
+  PaymentStatus,
+  UdhaarStatus,
+} from "@/lib/orders/types";
 
 /** Row shapes for the tables created in supabase/migrations/0001_init_schema.sql. */
 
@@ -41,6 +47,14 @@ export interface OrderRow {
   delivery_address?: string | null;
   /** Requested delivery time as stated by the customer (migration 0003). */
   delivery_time?: string | null;
+  /** Delivery completion time (migration 0005). */
+  delivered_at?: string | null;
+  /** Recorded payment outcome (migration 0005). */
+  payment_status?: PaymentStatus;
+  /** When payment was recorded (migration 0005). */
+  payment_recorded_at?: string | null;
+  /** Udhaar approval state (migration 0005). */
+  udhaar_status?: UdhaarStatus | null;
   created_at: string;
   updated_at: string;
 }
@@ -55,5 +69,15 @@ export interface OrderItemRow {
   available: boolean | null;
   note: string | null;
   position: number;
+  created_at: string;
+}
+
+export interface KhataEntryRow {
+  id: string;
+  customer_id: string;
+  order_id: string | null;
+  amount: number;
+  type: KhataEntryType;
+  note: string | null;
   created_at: string;
 }

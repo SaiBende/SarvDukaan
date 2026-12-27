@@ -1,3 +1,6 @@
+import { MAX_INBOUND_MEDIA, MAX_INBOUND_TEXT_LENGTH } from "@/lib/orders/limits";
+import { safeSlice, sanitizeProfileName } from "@/lib/privacy";
+
 export interface InboundMedia {
   url: string;
   contentType: string;
@@ -14,23 +17,29 @@ export interface InboundWhatsAppMessage {
 /**
  * Normalises the form fields Twilio sends for an inbound WhatsApp message.
  * Returns null when the payload is missing the identifiers we require.
+ * Body length, profile name and attachment count are capped so a single
+ * message cannot flood downstream model or storage calls (#14/#21).
  */
 export function parseTwilioWhatsAppPayload(
   params: Record<string, string>,
 ): InboundWhatsAppMessage | null {
-  const messageSid = params.MessageSid;
-  const from = params.From;
+  const messageSid = safeSlice((params.MessageSid ?? "").trim(), 100);
+  const from = safeSlice((params.From ?? "").trim(), 100);
   if (!messageSid || !from) return null;
 
   const numMedia = Number.parseInt(params.NumMedia ?? "0", 10);
   const media: InboundMedia[] = [];
 
   if (Number.isFinite(numMedia) && numMedia > 0) {
-    for (let index = 0; index < numMedia; index += 1) {
+    const count = Math.min(numMedia, MAX_INBOUND_MEDIA);
+    for (let index = 0; index < count; index += 1) {
       const url = params[`MediaUrl${index}`];
       const contentType = params[`MediaContentType${index}`];
       if (url && contentType) {
-        media.push({ url, contentType });
+        media.push({
+          url: safeSlice(url, 2000),
+          contentType: safeSlice(contentType, 200),
+        });
       }
     }
   }
@@ -38,8 +47,8 @@ export function parseTwilioWhatsAppPayload(
   return {
     messageSid,
     from,
-    profileName: params.ProfileName ?? null,
-    body: params.Body ?? "",
+    profileName: sanitizeProfileName(params.ProfileName),
+    body: safeSlice(params.Body ?? "", MAX_INBOUND_TEXT_LENGTH),
     media,
   };
 }

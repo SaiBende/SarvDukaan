@@ -1,9 +1,16 @@
+import {
+  MAX_ORDER_QUESTION_LENGTH,
+  MAX_ORDER_QUESTIONS,
+} from "@/lib/orders/limits";
 import type { PricingIssue } from "@/lib/orders/pricing";
+import type { ItemGuardIssue } from "@/lib/orders/guards";
 import { roundMoney, type OrderItemDraft } from "@/lib/orders/schemas";
 import type { Order, OrderItem, PaymentMode } from "@/lib/orders/types";
+import { truncateText } from "@/lib/privacy";
 
 export type ReplyLanguage = "hinglish" | "hindi" | "marathi" | "english";
-export type StoredLanguage = "hi-IN" | "mr-IN" | "en-IN";
+/** Stored language codes keep Devanagari Hindi (hi-IN) separate from Roman Hinglish (hi-Latn-IN). */
+export type StoredLanguage = "hi-IN" | "hi-Latn-IN" | "mr-IN" | "en-IN";
 export type CustomerIntent = "confirm" | "cancel" | "continue";
 export type PricingDecision = "accept" | "reject" | "cancel" | "other";
 
@@ -81,6 +88,8 @@ export function replyLanguageFromStored(storedLanguage: string): ReplyLanguage {
   const value = storedLanguage.toLowerCase();
   if (value.startsWith("mr")) return "marathi";
   if (value.startsWith("en")) return "english";
+  if (value.startsWith("hi-latn") || value === "hi-latn-in") return "hinglish";
+  if (value.startsWith("hi")) return "hindi";
   return "hinglish";
 }
 
@@ -91,8 +100,9 @@ export function toStoredLanguage(language: ReplyLanguage): StoredLanguage {
     case "english":
       return "en-IN";
     case "hindi":
-    case "hinglish":
       return "hi-IN";
+    case "hinglish":
+      return "hi-Latn-IN";
   }
 }
 
@@ -1311,6 +1321,173 @@ const COPY = {
     marathi: "ग्राहक:",
     english: "Customer:",
   },
+  clarifyGeneric: {
+    hinglish:
+      "Ek baat thoda unclear hai — item ka naam aur quantity dobara bata dijiye.",
+    hindi: "एक बात थोड़ी अस्पष्ट है — आइटम का नाम और मात्रा दोबारा बता दीजिए।",
+    marathi: "एक गोष्ट थोडी अस्पष्ट आहे — वस्तूचे नाव आणि प्रमाण पुन्हा सांगा.",
+    english: "One detail is unclear — please send the item name and quantity again.",
+  },
+  ambiguousItem: {
+    hinglish: "{name} — exact kaunsa item chahiye? Poora naam ya brand bataiye.",
+    hindi: "{name} — असल में कौन सा आइटम चाहिए? पूरा नाम या ब्रांड बताइए।",
+    marathi: "{name} — नक्की कोणती वस्तू हवी? पूरे नाव किंवा ब्रँड सांगा.",
+    english: "{name} — which exact item do you mean? Please share the full name or brand.",
+  },
+  absurdQuantity: {
+    hinglish: "{name} — {quantity} bahut zyada lag raha hai. Sahi quantity bataiye.",
+    hindi: "{name} — {quantity} बहुत ज़्यादा लग रहा है। सही मात्रा बताइए।",
+    marathi: "{name} — {quantity} खूप जास्त वाटते आहे. बरोबर प्रमाण सांगा.",
+    english: "{name} — {quantity} seems unusually large. Please confirm the quantity.",
+  },
+  orderItemsAddedTitle: {
+    hinglish: "Order update ho gaya — ye items add kar diye:",
+    hindi: "ऑर्डर अपडेट हो गया — ये आइटम जोड़ दिए:",
+    marathi: "ऑर्डर अपडेट झाली — या वस्तू जोडल्या:",
+    english: "Order updated — these items were added:",
+  },
+  orderTooManyItems: {
+    hinglish:
+      "Ek order mein zyada se zyada {max} items aa sakte hain. Chhota order bhejiye ya alag order banaiye.",
+    hindi:
+      "एक ऑर्डर में ज़्यादा से ज़्यादा {max} आइटम आ सकते हैं। छोटा ऑर्डर भेजिए या अलग ऑर्डर बनाइए।",
+    marathi:
+      "एका ऑर्डरमध्ये जास्तीत जास्त {max} वस्तू असू शकतात. लहान ऑर्डर पाठवा किंवा वेगळी ऑर्डर बनवा.",
+    english:
+      "An order can have at most {max} items. Please send a smaller order or place a separate order.",
+  },
+  totalAcceptedUdhaarPending: {
+    hinglish:
+      "Udhaar order hai — shopkeeper ki approval ka intezaar hai. Approve hone par amount khate mein add hoga.",
+    hindi:
+      "उधार का ऑर्डर है — दुकानदार की मंज़ूरी का इंतज़ार है। मंज़ूरी मिलने पर राशि खाते में जुड़ेगी।",
+    marathi:
+      "हा उधारीचा ऑर्डर आहे — दुकानदाराच्या मंजुरीची प्रतीक्षा आहे. मंजुरी मिळाल्यावर रक्कम खात्यात जमा होईल.",
+    english:
+      "This is an udhaar order — it's waiting for the shopkeeper's approval. The amount will be added to your khata once approved.",
+  },
+  udhaarApprovedCustomer: {
+    hinglish:
+      "Shopkeeper ne udhaar approve kar diya hai. ₹{total} aapke khate mein add hue. Abhi kul khata: ₹{balance}.",
+    hindi:
+      "दुकानदार ने उधार मंज़ूर कर दिया है। ₹{total} आपके खाते में जोड़े गए। अभी कुल खाता: ₹{balance}।",
+    marathi:
+      "दुकानदाराने उधारी मंजूर केली आहे. ₹{total} तुमच्या खात्यात जमा केले. सध्या एकूण खाते: ₹{balance}.",
+    english:
+      "The shopkeeper approved your udhaar. ₹{total} was added to your khata. Current khata balance: ₹{balance}.",
+  },
+  udhaarRejectedCustomer: {
+    hinglish:
+      "Shopkeeper ne is order ka udhaar approve nahi kiya. Kripya COD ya UPI choose karke bhejiye.",
+    hindi:
+      "दुकानदार ने इस ऑर्डर का उधार मंज़ूर नहीं किया। कृपया COD या UPI चुनकर भेजिए।",
+    marathi:
+      "दुकानदाराने या ऑर्डरची उधारी मंजूर केली नाही. कृपया COD किंवा UPI निवडून पाठवा.",
+    english:
+      "The shopkeeper did not approve udhaar for this order. Please choose COD or UPI and reply.",
+  },
+  orderDelivered: {
+    hinglish: "Aapka order #{ref} deliver ho gaya hai!",
+    hindi: "आपका ऑर्डर #{ref} डिलीवर हो गया है!",
+    marathi: "तुमची ऑर्डर #{ref} डिलिव्हर झाली आहे!",
+    english: "Your order #{ref} has been delivered!",
+  },
+  paymentRecorded: {
+    hinglish: "Payment record ho gaya: ₹{total}. Dhanyavaad!",
+    hindi: "भुगतान दर्ज हो गया: ₹{total}। धन्यवाद!",
+    marathi: "पेमेंट नोंदवले गेले: ₹{total}. धन्यवाद!",
+    english: "Payment recorded: ₹{total}. Thank you!",
+  },
+  khataBalance: {
+    hinglish: "Aapka khata balance: ₹{balance}.",
+    hindi: "आपका खाता बैलेंस: ₹{balance}।",
+    marathi: "तुमचे खाते शिल्लक: ₹{balance}.",
+    english: "Your khata balance: ₹{balance}.",
+  },
+  shopUdhaarPendingAsk: {
+    hinglish:
+      "Udhaar order hai — approve karne ke liye 'approve #{ref}' ya reject ke liye 'reject #{ref}' bhejiye.",
+    hindi:
+      "यह उधार का ऑर्डर है — मंज़ूरी के लिए 'approve #{ref}' या अस्वीकार करने के लिए 'reject #{ref}' भेजिए।",
+    marathi:
+      "ही उधारीची ऑर्डर आहे — मंजुरीसाठी 'approve #{ref}' किंवा नकारासाठी 'reject #{ref}' पाठवा.",
+    english:
+      "This is an udhaar order — reply 'approve #{ref}' to approve or 'reject #{ref}' to decline.",
+  },
+  shopDeliveredAck: {
+    hinglish: "Order #{ref} delivered mark ho gaya.",
+    hindi: "ऑर्डर #{ref} डिलीवर दर्ज हो गया।",
+    marathi: "ऑर्डर #{ref} डिलिव्हर नोंदवली.",
+    english: "Order #{ref} marked as delivered.",
+  },
+  shopPaymentAck: {
+    hinglish: "Payment record ho gaya: order #{ref}, ₹{total}.",
+    hindi: "भुगतान दर्ज हो गया: ऑर्डर #{ref}, ₹{total}।",
+    marathi: "पेमेंट नोंदवले: ऑर्डर #{ref}, ₹{total}.",
+    english: "Payment recorded: order #{ref}, ₹{total}.",
+  },
+  shopUdhaarApprovedAck: {
+    hinglish:
+      "Udhaar approve ho gaya: order #{ref}, ₹{total} khate mein add hue. Customer ka kul khata: ₹{balance}.",
+    hindi:
+      "उधार मंज़ूर हो गया: ऑर्डर #{ref}, ₹{total} खाते में जोड़े गए। ग्राहक का कुल खाता: ₹{balance}।",
+    marathi:
+      "उधारी मंजूर झाली: ऑर्डर #{ref}, ₹{total} खात्यात जमा केले. ग्राहकाचे एकूण खाते: ₹{balance}.",
+    english:
+      "Udhaar approved: order #{ref}, ₹{total} added to the customer's khata. Current khata balance: ₹{balance}.",
+  },
+  shopUdhaarRejectedAck: {
+    hinglish:
+      "Order #{ref} ka udhaar reject kar diya. Customer ko COD/UPI choose karne ke liye kaha hai.",
+    hindi:
+      "ऑर्डर #{ref} का उधार अस्वीकार कर दिया। ग्राहक को COD/UPI चुनने के लिए कहा है।",
+    marathi:
+      "ऑर्डर #{ref} ची उधारी नाकारली. ग्राहकाला COD/UPI निवडण्यास सांगितले आहे.",
+    english:
+      "Udhaar for order #{ref} was rejected. I've asked the customer to choose COD or UPI.",
+  },
+  shopCommandNoMatching: {
+    hinglish: "Is command ke liye koi pending order nahi mila.",
+    hindi: "इस कमांड के लिए कोई पेंडिंग ऑर्डर नहीं मिला।",
+    marathi: "या कमांडसाठी कोणतीही प्रलंबित ऑर्डर सापडली नाही.",
+    english: "I couldn't find a pending order for that command.",
+  },
+  shopCommandNeedsAccepted: {
+    hinglish:
+      "Ye command sirf accepted order par chalti hai — pehle customer bill confirm kare.",
+    hindi:
+      "यह कमांड सिर्फ़ स्वीकार किए गए ऑर्डर पर चलती है — पहले ग्राहक बिल कन्फर्म करे।",
+    marathi:
+      "ही कमांड फक्त स्वीकारलेल्या ऑर्डरवर चालते — आधी ग्राहकाने बिल कन्फर्म करावे.",
+    english:
+      "That command works only on an accepted order — the customer needs to confirm the bill first.",
+  },
+  shopUdhaarApproveBeforeDeliver: {
+    hinglish:
+      "Order #{ref} udhaar hai — pehle 'approve #{ref}' ya 'reject #{ref}' bhejiye, phir delivered mark kijiye.",
+    hindi:
+      "ऑर्डर #{ref} उधार है — पहले 'approve #{ref}' या 'reject #{ref}' भेजिए, फिर डिलीवर दर्ज कीजिए।",
+    marathi:
+      "ऑर्डर #{ref} उधारीची आहे — आधी 'approve #{ref}' किंवा 'reject #{ref}' पाठवा, मग डिलिव्हर नोंदवा.",
+    english:
+      "Order #{ref} is an udhaar order — reply 'approve #{ref}' or 'reject #{ref}' first, then mark it delivered.",
+  },
+  shopUdhaarNotPending: {
+    hinglish: "Order #{ref} ka udhaar approval pending nahi hai.",
+    hindi: "ऑर्डर #{ref} की उधार मंज़ूरी पेंडिंग नहीं है।",
+    marathi: "ऑर्डर #{ref} ची उधारी मंजुरी प्रलंबित नाही.",
+    english: "Order #{ref} has no pending udhaar approval.",
+  },
+  shopUdhaarRejectedWaiting: {
+    hinglish:
+      "Order #{ref} ka udhaar reject ho chuka hai — customer ke COD/UPI choose karne ka intezaar hai.",
+    hindi:
+      "ऑर्डर #{ref} का उधार अस्वीकार हो चुका है — ग्राहक के COD/UPI चुनने का इंतज़ार है।",
+    marathi:
+      "ऑर्डर #{ref} ची उधारी नाकारली आहे — ग्राहकाने COD/UPI निवडण्याची वाट पाहत आहे.",
+    english:
+      "Udhaar for order #{ref} was already rejected — waiting for the customer to choose COD or UPI.",
+  },
 } as const satisfies Record<string, Record<ReplyLanguage, string>>;
 
 function bullets(lines: string[]): string {
@@ -1854,7 +2031,7 @@ export function buildPricingIssuesQuestions(
     }
   }
 
-  questions.push(...unclear);
+  questions.push(...sanitizeClarifyingQuestions(unclear, language));
   return cleanQuestions(questions);
 }
 
@@ -2011,6 +2188,8 @@ export interface ShopkeeperTotalAcceptedInput {
   deliveryTime?: string | null;
   orderRef?: string | null;
   language: ReplyLanguage;
+  /** Adds udhaar approve/reject instructions for accepted udhaar orders. */
+  udhaarPending?: boolean;
 }
 
 export function buildShopkeeperTotalAcceptedMessage({
@@ -2022,6 +2201,7 @@ export function buildShopkeeperTotalAcceptedMessage({
   deliveryTime,
   orderRef,
   language,
+  udhaarPending = false,
 }: ShopkeeperTotalAcceptedInput): string {
   return joinBlocks([
     formatTemplate(COPY.shopTotalAccepted[language], {
@@ -2038,6 +2218,9 @@ export function buildShopkeeperTotalAcceptedMessage({
       language,
     ).join("\n"),
     COPY.shopAcceptedNext[language],
+    udhaarPending && orderRef
+      ? formatTemplate(COPY.shopUdhaarPendingAsk[language], { ref: orderRef })
+      : "",
   ]);
 }
 
@@ -2121,4 +2304,269 @@ export function buildShopkeeperOrderUpdatedMessage({
       language,
     ).join("\n"),
   ]);
+}
+
+function isQuestionInReplyLanguage(
+  question: string,
+  language: ReplyLanguage,
+): boolean {
+  const hasDevanagari = DEVANAGARI_RE.test(question);
+  const hasLatin = /[A-Za-z]/.test(question);
+  if (language === "hindi" || language === "marathi") {
+    return hasDevanagari;
+  }
+  return !hasDevanagari && hasLatin;
+}
+
+/**
+ * Validates model-generated clarifying questions against the reply language
+ * and script. Questions in another language/script (for example English for
+ * a Hindi customer, or Hindi for an English customer) are replaced with a
+ * localized generic question instead of being passed through verbatim.
+ */
+export function sanitizeClarifyingQuestions(
+  questions: readonly string[],
+  language: ReplyLanguage,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of questions) {
+    if (typeof raw !== "string") continue;
+    const trimmed = truncateText(raw.trim(), MAX_ORDER_QUESTION_LENGTH);
+    if (!trimmed) continue;
+    const localized = isQuestionInReplyLanguage(trimmed, language)
+      ? trimmed
+      : COPY.clarifyGeneric[language];
+    if (seen.has(localized)) continue;
+    seen.add(localized);
+    result.push(localized);
+    if (result.length >= MAX_ORDER_QUESTIONS) break;
+  }
+
+  return result;
+}
+
+export function buildGenericClarification(language: ReplyLanguage): string {
+  return COPY.clarifyGeneric[language];
+}
+
+/** Localized questions for deterministic item guards (#19). */
+export function buildItemGuardQuestions(
+  issues: readonly ItemGuardIssue[],
+  language: ReplyLanguage,
+): string[] {
+  const questions: string[] = [];
+
+  for (const issue of issues) {
+    if (issue.kind === "ambiguous_item") {
+      questions.push(
+        formatTemplate(COPY.ambiguousItem[language], {
+          name: issue.name.trim() || "?",
+        }),
+      );
+      continue;
+    }
+
+    const quantity = `${formatQuantity(issue.quantity)}${
+      issue.unit ? ` ${issue.unit}` : ""
+    }`;
+    questions.push(
+      formatTemplate(COPY.absurdQuantity[language], {
+        name: issue.name.trim() || "?",
+        quantity,
+      }),
+    );
+  }
+
+  return cleanQuestions(questions).slice(0, MAX_ORDER_QUESTIONS);
+}
+
+function formatTemplateAmount(value: number): string {
+  return formatQuantity(roundMoney(Math.max(0, value)));
+}
+
+export interface OrderItemsAddedReplyInput {
+  items: Pick<OrderItemDraft, "name" | "quantity" | "unit">[];
+  orderRef?: string | null;
+  language: ReplyLanguage;
+}
+
+export function buildOrderItemsAddedReply({
+  items,
+  orderRef,
+  language,
+}: OrderItemsAddedReplyInput): string {
+  return joinBlocks([
+    COPY.orderItemsAddedTitle[language],
+    orderRefLine(orderRef, language),
+    bullets(items.map(formatOrderItemLine)),
+  ]);
+}
+
+export function buildOrderTooManyItemsReply(
+  maxItems: number,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.orderTooManyItems[language], {
+    max: String(maxItems),
+  });
+}
+
+export function buildTotalAcceptedUdhaarPendingReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([
+    COPY.totalAcceptedUdhaarPending[language],
+    orderRefLine(orderRef, language),
+  ]);
+}
+
+export interface UdhaarApprovedCustomerReplyInput {
+  total: number;
+  balance: number;
+  orderRef?: string | null;
+  language: ReplyLanguage;
+}
+
+export function buildUdhaarApprovedCustomerReply({
+  total,
+  balance,
+  orderRef,
+  language,
+}: UdhaarApprovedCustomerReplyInput): string {
+  return joinBlocks([
+    formatTemplate(COPY.udhaarApprovedCustomer[language], {
+      total: formatTemplateAmount(total),
+      balance: formatTemplateAmount(balance),
+    }),
+    orderRefLine(orderRef, language),
+  ]);
+}
+
+export function buildUdhaarRejectedCustomerReply(
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([
+    COPY.udhaarRejectedCustomer[language],
+    orderRefLine(orderRef, language),
+  ]);
+}
+
+export function buildOrderDeliveredReply(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.orderDelivered[language], { ref });
+}
+
+export function buildPaymentRecordedReply(
+  total: number,
+  language: ReplyLanguage,
+  orderRef?: string | null,
+): string {
+  return joinBlocks([
+    formatTemplate(COPY.paymentRecorded[language], {
+      total: formatTemplateAmount(total),
+    }),
+    orderRefLine(orderRef, language),
+  ]);
+}
+
+export function buildKhataBalanceReply(
+  balance: number,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.khataBalance[language], {
+    balance: formatTemplateAmount(balance),
+  });
+}
+
+export function buildShopUdhaarPendingAsk(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.shopUdhaarPendingAsk[language], { ref });
+}
+
+export function buildShopDeliveredAck(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.shopDeliveredAck[language], { ref });
+}
+
+export interface ShopPaymentAckInput {
+  ref: string;
+  total: number;
+  language: ReplyLanguage;
+}
+
+export function buildShopPaymentAck({
+  ref,
+  total,
+  language,
+}: ShopPaymentAckInput): string {
+  return formatTemplate(COPY.shopPaymentAck[language], {
+    ref,
+    total: formatTemplateAmount(total),
+  });
+}
+
+export interface ShopUdhaarApprovedAckInput {
+  ref: string;
+  total: number;
+  balance: number;
+  language: ReplyLanguage;
+}
+
+export function buildShopUdhaarApprovedAck({
+  ref,
+  total,
+  balance,
+  language,
+}: ShopUdhaarApprovedAckInput): string {
+  return formatTemplate(COPY.shopUdhaarApprovedAck[language], {
+    ref,
+    total: formatTemplateAmount(total),
+    balance: formatTemplateAmount(balance),
+  });
+}
+
+export function buildShopUdhaarRejectedAck(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.shopUdhaarRejectedAck[language], { ref });
+}
+
+export function buildShopCommandNoMatching(language: ReplyLanguage): string {
+  return COPY.shopCommandNoMatching[language];
+}
+
+export function buildShopCommandNeedsAccepted(language: ReplyLanguage): string {
+  return COPY.shopCommandNeedsAccepted[language];
+}
+
+export function buildShopUdhaarApproveBeforeDeliver(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.shopUdhaarApproveBeforeDeliver[language], { ref });
+}
+
+export function buildShopUdhaarNotPending(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.shopUdhaarNotPending[language], { ref });
+}
+
+export function buildShopUdhaarRejectedWaiting(
+  ref: string,
+  language: ReplyLanguage,
+): string {
+  return formatTemplate(COPY.shopUdhaarRejectedWaiting[language], { ref });
 }
