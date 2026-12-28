@@ -828,13 +828,23 @@ const COPY = {
   },
   mediaUnsupported: {
     hinglish:
-      "Abhi text aur voice note orders chal rahe hain. Photo support jald aa raha hai — list type karke ya voice note mein bhej dijiye.",
+      "Abhi text, voice note aur photo se order le sakte hain. Ye attachment samajh nahi aaya — list type karke, voice note mein ya saaf photo bhej dijiye.",
     hindi:
-      "अभी टेक्स्ट और वॉइस नोट ऑर्डर चल रहे हैं। फोटो सपोर्ट जल्द आ रहा है — लिस्ट टाइप करके या वॉइस नोट में भेज दीजिए।",
+      "अभी टेक्स्ट, वॉइस नोट और फोटो से ऑर्डर ले सकते हैं। यह अटैचमेंट समझ नहीं आया — लिस्ट टाइप करके, वॉइस नोट में या साफ फोटो भेज दीजिए।",
     marathi:
-      "सध्या टेक्स्ट आणि व्हॉइस नोट ऑर्डर सुरू आहेत. फोटो सपोर्ट लवकरच येत आहे — यादी टाइप करून किंवा व्हॉइस नोटमध्ये पाठवा.",
+      "सध्या टेक्स्ट, व्हॉइस नोट आणि फोटोमधून ऑर्डर घेऊ शकतो. हे अटॅचमेंट समजले नाही — यादी टाइप करून, व्हॉइस नोटमध्ये किंवा साफ फोटो पाठवा.",
     english:
-      "Text and voice-note orders are supported right now. Photo lists are coming soon — please type your list or send a voice note.",
+      "You can order by text, voice note or photo. I couldn't read that attachment — please type your list, send a voice note or share a clear photo.",
+  },
+  photoFailed: {
+    hinglish:
+      "Photo padh nahi paye. Thodi saaf photo bhejiye, ya list text/voice note mein bhej dijiye.",
+    hindi:
+      "फोटो पढ़ नहीं पाए। थोड़ी साफ फोटो भेजिए, या लिस्ट टेक्स्ट/वॉइस नोट में भेज दीजिए।",
+    marathi:
+      "फोटो वाचता आली नाही. थोडा स्पष्ट फोटो पाठवा, किंवा यादी टेक्स्ट/व्हॉइस नोटमध्ये पाठवा.",
+    english:
+      "I couldn't read that photo. Please send a clearer photo, or send the list as text or a voice note.",
   },
   voiceEmpty: {
     hinglish:
@@ -1247,13 +1257,23 @@ const COPY = {
   },
   shopMediaUnsupported: {
     hinglish:
-      "Abhi pricing text ya voice note se hi le rahe hain. Photo support jald aa raha hai — availability aur total text ya voice note mein bhejiye.",
+      "Pricing text, voice note ya photo se bhej sakte hain. Ye attachment samajh nahi aaya — availability aur total text, voice note ya saaf photo mein bhejiye.",
     hindi:
-      "अभी प्राइसिंग टेक्स्ट या वॉइस नोट से ही ली जा रही है। फोटो सपोर्ट जल्द आ रहा है — उपलब्धता और कुल राशि टेक्स्ट या वॉइस नोट में भेजिए।",
+      "प्राइसिंग टेक्स्ट, वॉइस नोट या फोटो से भेज सकते हैं। यह अटैचमेंट समझ नहीं आया — उपलब्धता और कुल राशि टेक्स्ट, वॉइस नोट या साफ फोटो में भेजिए।",
     marathi:
-      "सध्या प्राइसिंग टेक्स्ट किंवा व्हॉइस नोटमधूनच घेतली जाते. फोटो सपोर्ट लवकरच येत आहे — उपलब्धता आणि एकूण रक्कम टेक्स्ट किंवा व्हॉइस नोटमध्ये पाठवा.",
+      "प्राइसिंग टेक्स्ट, व्हॉइस नोट किंवा फोटोमधून पाठवू शकता. हे अटॅचमेंट समजले नाही — उपलब्धता आणि एकूण रक्कम टेक्स्ट, व्हॉइस नोट किंवा स्पष्ट फोटोमध्ये पाठवा.",
     english:
-      "Pricing replies are accepted as text or voice notes right now. Photo support is coming soon — please send availability and the total as text or a voice note.",
+      "You can send pricing by text, voice note or photo. I couldn't read that attachment — please send availability and the total as text, a voice note or a clear photo.",
+  },
+  shopPhotoFailed: {
+    hinglish:
+      "Photo padh nahi paye. Saaf photo bhejiye, ya availability aur total text/voice note mein bhejiye.",
+    hindi:
+      "फोटो पढ़ नहीं पाए। साफ फोटो भेजिए, या उपलब्धता और कुल राशि टेक्स्ट/वॉइस नोट में भेजिए।",
+    marathi:
+      "फोटो वाचता आली नाही. स्पष्ट फोटो पाठवा, किंवा उपलब्धता आणि एकूण रक्कम टेक्स्ट/व्हॉइस नोटमध्ये पाठवा.",
+    english:
+      "I couldn't read that photo. Please send a clearer photo, or send availability and the total as text or a voice note.",
   },
   billIntro: {
     hinglish: "Dukaandaar ne aapka final bill bheja hai:",
@@ -1294,6 +1314,50 @@ const COPY = {
       'सर्व बरोबर आहे? कन्फर्म करा. एकूण रक्कम चुकीची असल्यास "नाही" लिहा.',
     english:
       'Does everything look right? Reply to confirm, or say "no" if the total is wrong.',
+  },
+  substitutionTitle: {
+    hinglish: "Badlav (purana → naya):",
+    hindi: "बदलाव (पुराना → नया):",
+    marathi: "बदल (जुने → नवीन):",
+    english: "Substitutions (old → new):",
+  },
+  substitutionNote: {
+    hinglish:
+      'Ye badlav is bill mein shamil hain. Manzoor na ho to "nahi" likh dijiye.',
+    hindi:
+      'ये बदलाव इस बिल में शामिल हैं। मंज़ूर न हो तो "नहीं" लिख दीजिए।',
+    marathi:
+      'हे बदल या बिलात समाविष्ट आहेत. मंजूर नसल्यास "नाही" लिहा.',
+    english:
+      'These substitutions are part of this bill. Reply "no" if they do not work for you.',
+  },
+  billSpeech: {
+    hinglish:
+      "Aapka bill taiyar hai. {count} items, total {total}{delivery}. Payment: {payment}. Confirm karne ke liye haan likhiye.",
+    hindi:
+      "आपका बिल तैयार है। {count} आइटम, कुल {total}{delivery}। भुगतान: {payment}। कन्फर्म करने के लिए हाँ लिखिए।",
+    marathi:
+      "तुमचे बिल तयार आहे. {count} वस्तू, एकूण {total}{delivery}. पेमेंट: {payment}. कन्फर्म करण्यासाठी हो म्हणा.",
+    english:
+      "Your bill is ready. {count} items, total {total}{delivery}. Payment: {payment}. Reply yes to confirm.",
+  },
+  billSpeechDelivery: {
+    hinglish: ", delivery {charge} ke saath",
+    hindi: ", डिलीवरी {charge} सहित",
+    marathi: ", डिलिव्हरी {charge} सह",
+    english: " (including delivery {charge})",
+  },
+  billSpeechSubstitutions: {
+    hinglish: "Badlav: {changes}.",
+    hindi: "बदलाव: {changes}।",
+    marathi: "बदल: {changes}.",
+    english: "Substitutions: {changes}.",
+  },
+  billSpeechSubstitutionItem: {
+    hinglish: "{old} ki jagah {new}",
+    hindi: "{old} की जगह {new}",
+    marathi: "{old} च्या जागी {new}",
+    english: "{old} replaced with {new}",
   },
   totalAccepted: {
     hinglish:
@@ -1848,6 +1912,16 @@ export function buildMediaUnsupportedReply(language: ReplyLanguage): string {
   return COPY.mediaUnsupported[language];
 }
 
+export function buildPhotoExtractionFailedReply(language: ReplyLanguage): string {
+  return COPY.photoFailed[language];
+}
+
+export function buildShopkeeperPhotoExtractionFailedReply(
+  language: ReplyLanguage,
+): string {
+  return COPY.shopPhotoFailed[language];
+}
+
 export function buildVoiceEmptyReply(language: ReplyLanguage): string {
   return COPY.voiceEmpty[language];
 }
@@ -1912,7 +1986,23 @@ export function formatMoney(value: number): string {
 type PricedBillItem = Pick<
   OrderItem,
   "name" | "quantity" | "unit" | "available" | "unitPrice" | "note"
->;
+> & { substitute?: string | null };
+
+interface BillSubstitution {
+  oldName: string;
+  newName: string;
+}
+
+function billSubstitutions(items: readonly PricedBillItem[]): BillSubstitution[] {
+  const substitutions: BillSubstitution[] = [];
+  for (const item of items) {
+    if (item.available !== false) continue;
+    const substitute = item.substitute?.trim();
+    if (!substitute) continue;
+    substitutions.push({ oldName: item.name.trim(), newName: substitute });
+  }
+  return substitutions;
+}
 
 function formatBillItemLine(item: PricedBillItem, language: ReplyLanguage): string {
   const base = formatOrderItemLine(item);
@@ -1989,15 +2079,72 @@ export function buildPricedBillReply({
     },
     language,
   );
+  const substitutions = billSubstitutions(items);
 
   return joinBlocks([
     preface?.trim() || "",
     COPY.billIntro[language],
     orderRefLine(orderRef, language),
     bullets(items.map((item) => formatBillItemLine(item, language))),
+    substitutions.length > 0 ? COPY.substitutionTitle[language] : "",
+    substitutions.length > 0
+      ? bullets(
+          substitutions.map(
+            ({ oldName, newName }) => `${oldName} → ${newName}`,
+          ),
+        )
+      : "",
+    substitutions.length > 0 ? COPY.substitutionNote[language] : "",
     summary.join("\n"),
     detailLines.join("\n"),
     COPY.billConfirmPrompt[language],
+  ]);
+}
+
+export interface PricedBillSpeechInput {
+  total: number;
+  deliveryCharge: number;
+  itemCount: number;
+  paymentMode?: PaymentMode | null;
+  substitutions?: readonly BillSubstitution[];
+  language: ReplyLanguage;
+}
+
+/** Short spoken summary for the read-aloud bill voice note. */
+export function buildPricedBillSpeech({
+  total,
+  deliveryCharge,
+  itemCount,
+  paymentMode,
+  substitutions = [],
+  language,
+}: PricedBillSpeechInput): string {
+  const delivery =
+    deliveryCharge > 0
+      ? formatTemplate(COPY.billSpeechDelivery[language], {
+          charge: formatMoney(deliveryCharge),
+        })
+      : "";
+  const payment = paymentMode ? formatPaymentMode(paymentMode, language) : "-";
+  const main = formatTemplate(COPY.billSpeech[language], {
+    count: String(itemCount),
+    total: formatMoney(total),
+    delivery,
+    payment,
+  });
+
+  if (substitutions.length === 0) return main;
+  const changes = substitutions
+    .map(({ oldName, newName }) =>
+      formatTemplate(COPY.billSpeechSubstitutionItem[language], {
+        old: oldName,
+        new: newName,
+      }),
+    )
+    .join("; ");
+  return joinBlocks([
+    main,
+    formatTemplate(COPY.billSpeechSubstitutions[language], { changes }),
   ]);
 }
 
@@ -2304,6 +2451,26 @@ export function buildShopkeeperOrderUpdatedMessage({
       language,
     ).join("\n"),
   ]);
+}
+
+/**
+ * Checks whether text is already in the language/script expected for a reply.
+ * Devanagari Marathi markers distinguish Marathi from Hindi, and Hinglish uses
+ * Latin script. Used before asking Mayura to translate a model question.
+ */
+export function questionMatchesReplyLanguage(
+  question: string,
+  language: ReplyLanguage,
+): boolean {
+  const hasDevanagari = DEVANAGARI_RE.test(question);
+  const hasLatin = /[A-Za-z]/.test(question);
+  if (language === "marathi") {
+    return hasDevanagari && MARATHI_DEVANAGARI_RE.test(question);
+  }
+  if (language === "hindi") {
+    return hasDevanagari;
+  }
+  return !hasDevanagari && hasLatin;
 }
 
 function isQuestionInReplyLanguage(

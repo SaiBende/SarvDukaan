@@ -1,6 +1,6 @@
 # SarvDukaan — Progress & Working Context
 
-_Last updated: 27 December 2026_
+_Last updated: 28 December 2026_
 
 Quick snapshot of what exists, what is live, and what comes next. For the full product spec, architecture and roadmap, see [README.md](./README.md).
 
@@ -13,19 +13,20 @@ Quick snapshot of what exists, what is live, and what comes next. For the full p
 | Hackathon | Sarvam Year-End Hackathon (Dec 25–30, 2026) · Track: Open Initiative |
 | Tagline | **Bolo, aur order ho gaya.** |
 | Landing page, brand & SEO | ✅ Complete |
-| Custom domain & deployment | ✅ Live at [https://sarvdukaan.saibende.in](https://sarvdukaan.saibende.in), but ⚠️ Vercel is not deploying new commits (`2302cd4` not live; `/demo.mp4` 404) — check Vercel project Git connection |
+| Custom domain & deployment | ✅ Live at [https://sarvdukaan.saibende.in](https://sarvdukaan.saibende.in); user confirmed Vercel redeploy done for prior commits (re-verify `/demo.mp4` after next deploy) |
 | Backend scaffold (webhook, SDK wrappers, schema) | ✅ Complete |
-| Migrations `0001` + `0002` applied | ✅ Tables and `orders.pricing_draft` verified in Supabase; `0003_checkout_details.sql`, `0004_reliability.sql` and `0005_order_completion.sql` are **pending application** (run in order in SQL editor) |
+| Migrations `0001`–`0005` applied | ✅ User confirmed handled (27–28 Dec 2026); **`0006_m4_media_and_substitutions.sql` is pending application** (adds `order_items.substitute` + private `sarvdukaan-media` Storage bucket) |
 | Milestone 1 — WhatsApp text orders | ✅ Implemented, committed and pushed (`5bf6f53`); local real-Sarvam E2E verified; live WhatsApp customer testing blocked on second phone joining Twilio Sandbox |
 | Milestone 2 — shopkeeper pricing & total confirmation | ✅ Implemented, committed and pushed (`d7e5cc4`); live shopkeeper reply verified through Twilio Sandbox |
 | Milestone 3 — voice-note orders (Saaras v4) | ✅ Implemented, committed and pushed (`7f1e446`); mocked/harness verified |
-| Checkout details + repeat ordering (address, COD/UPI/udhaar, delivery time, 1–2 message confirm) | ✅ Committed and pushed (`a7fc134`); migration `0003_checkout_details.sql` still to apply |
-| Reliability batch (audit #1–#7, #9, #12, #15, #16, #18: expiry, locks, rate limit, `#REF`/FIFO, post-confirm edits, guards) | ✅ Committed and pushed (`a7fc134`); migration `0004_reliability.sql` still to apply |
-| Approved audit fixes (#10, #11, #13, #14, #17, #19–#24: delivery/payment recording, udhaar approval + khata, add-to-confirmed-order, item guards, localised clarifications, Hindi/Hinglish stored split, limits/privacy/timeouts, checked-in tests) | ✅ Committed and pushed (`1fb1449`); migration `0005_order_completion.sql` still to apply; `pnpm test` added |
-| Photo orders, Mayura/Bulbul voice replies, Samvaad | ⏳ Next up |
-| Landing page problem section & demo-video slot | ✅ Committed and pushed (`2302cd4`) with `public/demo.mp4` below the hero; ⚠️ not yet deployed by Vercel |
-| Evaluations runner | ⏳ Dataset starters + README + checked-in pure/mocked-service tests exist (`tests/`); LLM evaluation runner not built |
-| Demo video | ✅ Local recording added (`public/demo.mp4`) and embedded below hero; ⚠️ not yet live |
+| Checkout details + repeat ordering (address, COD/UPI/udhaar, delivery time, 1–2 message confirm) | ✅ Committed and pushed (`a7fc134`); migration `0003` handled per user |
+| Reliability batch (audit #1–#7, #9, #12, #15, #16, #18: expiry, locks, rate limit, `#REF`/FIFO, post-confirm edits, guards) | ✅ Committed and pushed (`a7fc134`); migration `0004` handled per user |
+| Approved audit fixes (#10, #11, #13, #14, #17, #19–#24: delivery/payment recording, udhaar approval + khata, add-to-confirmed-order, item guards, localised clarifications, Hindi/Hinglish stored split, limits/privacy/timeouts, checked-in tests) | ✅ Committed and pushed (`1fb1449`); migration `0005` handled per user; `pnpm test` added |
+| M4 batch — Bulbul voice replies + Mayura, Sarvam Vision photo orders, substitutions, eval runner, landing copy, small fixes | 🟡 Implemented locally in working tree; awaiting permission to commit/push; migration `0006` pending |
+| Samvaad voice-call fallback / khata voice reminders | ⏳ Optional stretch, not built |
+| Landing page problem section & demo-video slot | ✅ Committed and pushed (`2302cd4`) with `public/demo.mp4` below the hero; CTA/demo copy refreshed in M4 batch |
+| Evaluations runner | ✅ `pnpm eval` / `pnpm eval:offline` over 20-case dataset with metrics; live metrics not yet run |
+| Demo video | ✅ Local recording (`public/demo.mp4`, ~33 MB) and embedded below hero; check production after next redeploy |
 
 ## What is completed
 
@@ -268,6 +269,38 @@ All components are server components (no client-side JS added), responsive at 39
   - `pnpm build` — passed (run after docs edits in final verification; rerun confirmed green).
 - **Not yet done for live**: apply `0003`, `0004`, `0005` in Supabase SQL editor; fix Vercel deployment Git connection/redeploy; join second customer phone to Twilio Sandbox; clarify user's delivery-time semantics and whether to keep real `SHOPKEEPER_PHONE` in `.env.example`.
 
+### 13. M4 batch — voice replies, Mayura, Vision photo orders, substitutions, evals, landing & small fixes (implemented locally, uncommitted)
+
+- **Scope**: finish Milestone 4 infrastructure and polish: Bulbul v4 Flash voice replies (OGG/Opus) with read-aloud totals, Mayura translation/transliteration, Sarvam Vision photo orders (customers + shopkeeper pricing photos), explicit old → new substitutions, runnable evaluation runner + metrics over a 20-case dataset, stale landing/demo/README copy, post-delivery `status` lookup from latest order, and a friendly >25-item reply.
+- **Migration** (`supabase/migrations/0006_m4_media_and_substitutions.sql`, **unapplied**): adds nullable `order_items.substitute text`; creates private Storage bucket `sarvdukaan-media` (1 MB limit, `audio/ogg` allowed) for short-lived voice-reply files. Apply after `0005` in the Supabase SQL editor. `SUPABASE_MEDIA_BUCKET` can override the bucket name.
+- **Voice replies + Mayura**:
+  - `src/lib/orders/voice-reply.ts`: per-language Bulbul v4 Flash profiles (`hinglish`/`hindi` → `hi-IN` + `ritu_hi_customer`; `marathi` → `mr-IN` + `ishita_mr_conversational`; `english` → `en-IN` + `ishita_en_customer`), reply text cleanup/truncation (1,200 chars, `₹` → rupaye/rupees), Mayura transliteration of Roman Hinglish → Devanagari (`en-IN` → `hi-IN`, `spokenForm: true`) before speech, OGG/Opus synthesis at 24 kHz with preprocessing, upload + one-hour signed URL via `src/lib/supabase/storage.ts` (private bucket, random object paths). Any TTS/transliteration/storage failure logs a sanitized warning and returns null so the caller sends text only. `VOICE_REPLIES_ENABLED=false` disables voice replies; `serverEnv.voiceRepliesEnabled()` default true; `serverEnv.mediaBucket()` default `sarvdukaan-media`.
+  - `src/lib/sarvam/tts.ts` and `translate.ts`: added timeouts (15s each, plus `identifyLanguage`), TTS `enable_preprocessing`, translate `output_script`/`numerals_format`.
+  - Service `replyToCustomer`/`replyToShopkeeper` accept `{ language, voice, spokenText }`; Bulbul voice notes are attached to customer confirmations, shopkeeper new-order notifications, and the priced bill (read-aloud total via `buildPricedBillSpeech`, including delivery and substitutions) using the existing Twilio `mediaUrl` attachment on the last chunk.
+  - Mayura question localisation (`src/lib/orders/localize.ts`): model-generated clarifying questions that don't match the recipient's language/script are translated with Mayura (`source: "auto"`, target `hi-IN`/`mr-IN`/`en-IN`; Hinglish uses `hi-IN` + `roman` output script); failed translations fall back to localised generic questions. Used for draft clarifications and shopkeeper pricing unclear questions. `questionMatchesReplyLanguage` distinguishes Marathi Devanagari markers.
+- **Photo orders (Sarvam Vision)**:
+  - `src/lib/orders/photo.ts`: `isImageContentType` (image/* except SVG), `findImageMedia`, `imageMediaFilename`, `visionLanguageForReplyLanguage`.
+  - `src/lib/sarvam/vision.ts`: refactored shared poll loop; added `extractDocumentText` that calls `docAi.getResults(jobId, { format: "json" })` and assembles text blocks in page/reading order. Webhook-safe bounds: 30s default (`MAX_VISION_PARSE_MS`), 1.5s polling, each SDK step wrapped in `withTimeout`.
+  - Service: when no audio is present and an image is attached, download from Twilio in memory, call Vision, merge extracted text with any caption, detect language from caption/photo, and feed into the normal customer extraction or shopkeeper pricing flow. Mixed attachments use the first image; only non-image/non-audio media gets the updated unsupported-media reply. Vision failure/empty text sends localised photo retry copy (`buildPhotoExtractionFailedReply` / `buildShopkeeperPhotoExtractionFailedReply`) without touching order state. Updated `mediaUnsupported`/`shopMediaUnsupported` copy in all 4 languages (no more "coming soon").
+- **Substitutions**:
+  - `orderItemPricingSchema` / `normalizeOrderPricing` add explicit `substitute` (nullable, max note length; cleared when `available: true`). `ORDER_PRICING_JSON_SCHEMA` requires `substitute`; prompt asks for replacement name when out of stock, not in `note`; `PricingItemContext` includes current substitute.
+  - `mergeOrderPricing` carries substitute while unavailable, drops it on availability flip/available; `hasPricingData` counts it; `resolveOrderPricing` outputs `substitute` on unavailable resolved items. DB `order_items.substitute` mapped through `OrderItem`/`OrderItemRow`/`priceOrder` (`PriceOrderItemInput.substitute`) and test stub.
+  - `conversation.ts`: `PricedBillItem` accepts `substitute`; `buildPricedBillReply` adds a 4-language old → new substitution block (`atta → Britannia atta`) plus confirm/reject note, and `buildPricedBillSpeech` reads total/delivery/payment/substitutions aloud. Stored bill replays keep substitutions; accepting the total accepts the displayed substitution; rejecting reopens pricing for the shopkeeper.
+- **Small fixes**:
+  - `findLatestOrderForCustomer` in `db/orders.ts` (+ test stub): when no active order, `status` questions answer from the latest order in any status (for example delivered) without calling the model; no orders gets `buildNoPreviousOrderReply`. Draft and priced orders also answer status locally.
+  - `OrderTooManyItemsError` in `schemas.ts`: `normalizeOrderDraft` throws it before Zod max validation when extracted items > 25; `ORDER_DRAFT_JSON_SCHEMA` allows up to 50 (`MAX_EXTRACTED_ORDER_ITEMS`) so the model can return all items; prompt says return every item up to 50; `extractOrderItems` rethrows this error without retry; `extractCustomerOrder` service helper catches it at every customer extraction call site and replies `buildOrderTooManyItemsReply(25, language)`.
+- **Evaluation runner**:
+  - `evals/run.mjs` + `evals/loader.mjs`; `package.json` scripts `pnpm eval` and `pnpm eval:offline`. Live mode uses real `extractOrderItems` (needs `SARVAM_API_KEY`) and reports extraction exact match + item precision/recall/F1, clarification quality, latency (105B avg/p50/p95/max; other stage slots null), safety (invented items/extra items; invented prices = 0 by schema), errors; `--offline` validates dataset and prints stats; `--out` writes JSON report; `--file`, `--limit`, `--help`.
+  - Expanded `evals/orders.sample.jsonl` from 10 to 20 Hindi/Marathi/Hinglish cases; rewrote `evals/README.md` with runner usage and metric definitions. Offline validation passed on 20 cases.
+- **Landing/docs/copy**:
+  - `src/components/landing/cta.tsx`: removed "in active development"; refreshed copy/checks (Voice · Photo · Text).
+  - `src/components/landing/demo-video.tsx`: updated description/footer to full Sarvam stack; replaced "Demo video coming soon" fallback with a live-flow fallback; local `public/demo.mp4` still present (~33 MB) and used when `NEXT_PUBLIC_DEMO_VIDEO_URL` is unset.
+  - `.env.example`: added `SUPABASE_MEDIA_BUCKET=sarvdukaan-media` and `VOICE_REPLIES_ENABLED=true` (kept existing `SHOPKEEPER_PHONE` value; still an open question).
+  - `README.md`: updated status, solution, how-it-works, edge cases, Sarvam usage, engineering notes, data model, env vars, project structure, migrations, privacy, testing/evaluation, roadmap ticks (substitutions, Mayura, photo, voice replies, read-aloud total, eval runner) and limitations.
+- **Tests stubs**: `tests/loader.mjs` now stubs `@/lib/sarvam/tts`, `translate`, `vision`, `@/lib/supabase/storage`; new stubs `tts.mjs`, `translate.mjs`, `vision.mjs`, `storage.mjs`; `twilio.mjs` records `mediaUrl`; `db.mjs` adds `findLatestOrderForCustomer` and `substitute` fields. Added pure tests (order limit, substitution normalize/merge/resolve, bill/speech/photo builders all languages, image helpers, speech sanitisation/profiles) and service scenarios (post-delivery status, >25 friendly reply, voice replies + Mayura transliteration + TTS fallback + opt-out, Mayura question translation, customer photo + mixed attachments + failure + unsupported, shopkeeper photo pricing, substitutions stored/billed/replayed/accepted).
+- **Verification (28 Dec 2026, local)**: see "Commands and checks" below after running typecheck/lint/test/build + `pnpm eval:offline`.
+- **Not yet done**: apply `0006_m4_media_and_substitutions.sql`; live voice/photo/substitution/E2E verification; live `pnpm eval` run with Sarvam credits; commit/push permission.
+
 ### 11. Documentation
 
 - `README.md`: problem statement, solution, differences, how it works, edge cases, Sarvam model usage, tech stack, Mermaid architecture and order-flow diagrams, data model, environment variables, project structure, getting started, deployment, privacy, testing and evaluation plan, roadmap, limitations.
@@ -275,18 +308,15 @@ All components are server components (no client-side JS added), responsive at 39
 
 ## What is not built yet
 
-The public site, scaffold, Milestone 1 text-order flow, Milestone 2 pricing/total flow and Milestone 3 voice-note input (customer + shopkeeper) are in place. The README roadmap is the source of truth; highest-level gaps:
+The public site, scaffold, Milestones 1–4 flows and the M4 batch (section 13) are implemented in the working tree. The README roadmap is the source of truth; highest-level remaining gaps:
 
-1. **Live end-to-end verification and deploy** — `0001` and `0002` are applied; `0003_checkout_details.sql`, `0004_reliability.sql` and `0005_order_completion.sql` are **not yet applied** (run in order in the Supabase SQL editor). `a7fc134` (checkout/repeat + stability) and `1fb1449` (approved audit fixes, section 12) are committed and pushed to `origin/main`. Commits `2302cd4` onward are not deploying on Vercel (site serves old cached HTML; `/demo.mp4` 404; no webhook on repo) — fix the Vercel Git connection and redeploy. Live customer-side WhatsApp testing is blocked because only shopkeeper `+918975555385` has joined the Twilio Sandbox; a second customer phone must send `join <code>` to `+14155238886`. Shopkeeper replies via Twilio Sandbox were verified earlier with sender `whatsapp:+14155238886`.
-2. **Outbound voice replies and translation** — inbound voice notes now work (Saaras v4), but Bulbul TTS replies, read-aloud totals and Mayura translation/transliteration are not wired yet; replies are text-only.
-3. **Photo orders** — wiring Sarvam Vision to extract handwritten lists and confirm them (photos/other non-audio media currently get a friendly unsupported reply).
-4. **Structured substitutions** — M2 marks unavailable items on the bill and excludes them from the total, but an old → new substitute flow is not built. Order completion (delivered), payment recording and udhaar approval/khata persistence are now built (section 12).
-5. **Khata reminders and reporting** — khata entries, approval, balance queries and repayments now work; voice reminders, balances list/history and shopkeeper khata summaries are not built.
-6. **Samvaad voice call fallback** (stretch) — not started.
-7. **Evaluation harness** — dataset starters, plan and checked-in pure/service tests exist (`pnpm test`); an LLM evaluation runner and recorded metrics are not built.
-8. **Demo video** — recorded at `public/demo.mp4` and embedded directly below the hero (committed `2302cd4`), but not live yet because Vercel is not deploying new commits.
-9. **Copy refresh** — check the landing CTA copy once deployment works ("demo video and live link are on the way" may be stale).
-10. **Open user questions** — clarify delivery-time semantics ("free for some time") and whether to keep the real `SHOPKEEPER_PHONE` value in `.env.example`.
+1. **Operational rollout** — user confirmed migrations `0003`–`0005`, Vercel redeploy, second-phone Sandbox join and production env vars handled. **Apply `0006_m4_media_and_substitutions.sql`** in the Supabase SQL editor before live voice replies/substitutions (adds `order_items.substitute` and the private `sarvdukaan-media` Storage bucket); set `SUPABASE_MEDIA_BUCKET`/`VOICE_REPLIES_ENABLED` if overriding defaults. Live E2E for the new voice/photo/substitution flows and a live `pnpm eval` run are still to do.
+2. **Commit/push M4 batch** — implemented locally, not committed; ask permission before committing/pushing (exclude `AGENTS.md`).
+3. **Khata reminders and reporting** — khata entries, approval, balance queries and repayments work; voice reminders, balance list/history and shopkeeper khata summaries are not built.
+4. **Samvaad voice call fallback** (stretch) — not started.
+5. **Voice-transcript evaluation subset** — the 20-case text dataset and live runner exist; recorded Hinglish/Marathi voice notes for Saaras codemix vs default comparison are not recorded yet.
+6. **Demo video** — recorded at `public/demo.mp4` and embedded below the hero; confirm it is served after the next production deploy (file is ~33 MB; consider compressing).
+7. **Open user questions** — clarify delivery-time semantics ("free for some time": per-order preference vs shop-level free-delivery window) and whether to keep the real `SHOPKEEPER_PHONE` value in `.env.example`.
 
 ## Environment variables
 
@@ -303,13 +333,15 @@ All names are documented in `.env.example`. Never commit real values.
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL | Public |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key | Public |
 | `SUPABASE_SECRET_KEY` | Supabase server secret key | Server only |
+| `SUPABASE_MEDIA_BUCKET` | Optional private Storage bucket for voice replies; default `sarvdukaan-media` | Server only |
+| `VOICE_REPLIES_ENABLED` | Optional Bulbul voice replies toggle; default `true`, `false` = text only | Server only |
 | `NEXT_PUBLIC_SITE_URL` | Canonical origin override; defaults to `https://sarvdukaan.saibende.in` | Public |
 
 Set these in the Vercel project settings for production; keep local values in `.env` / `.env.local`.
 
-- Local `.env` (ignored) now contains Supabase, Sarvam and Twilio values (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`). Never commit it. The local `TWILIO_WHATSAPP_NUMBER` is set to a Twilio number that must be WhatsApp-enabled; if using the Twilio Sandbox, use its sender `whatsapp:+14155238886`.
-- `.env.example` now carries `SHOPKEEPER_PHONE=whatsapp:+918975555385` (kept per user decision and committed); swap back to a placeholder if the public template should not include a real number.
-- Supabase migrations `0001_init_schema.sql` and `0002_pricing_draft.sql` are **applied** (tables and `orders.pricing_draft` verified). `supabase/migrations/0003_checkout_details.sql` (customer address/payment defaults, order delivery address/time), `0004_reliability.sql` (conversation locks + rate-limit index) and `0005_order_completion.sql` (delivered/payment/udhaar fields, khata idempotency indexes, `hi-Latn-IN` defaults, webhook PII cleanup) are **not yet applied**; apply all three once in order in the Supabase SQL editor before live testing — otherwise inserts/updates referencing the new columns fail, the lock RPCs are missing and order completion queries error.
+- Local `.env` (ignored) contains Supabase, Sarvam and Twilio values (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER`, `SHOPKEEPER_PHONE`, optional `SHOP_NAME`); the new M4 vars are optional with safe defaults. Never commit it.
+- `.env.example` carries `SHOPKEEPER_PHONE=whatsapp:+918975555385` (kept per earlier decision; still an open question whether to replace with a placeholder), plus optional `SUPABASE_MEDIA_BUCKET=sarvdukaan-media` and `VOICE_REPLIES_ENABLED=true`.
+- Supabase migrations `0001`–`0005` are **applied** per user confirmation (27–28 Dec 2026). `supabase/migrations/0006_m4_media_and_substitutions.sql` (order_items.substitute + private `sarvdukaan-media` bucket) is **pending application**; live voice replies fall back to text and substitutions cannot persist until it is run.
 
 ## Commands and checks
 
@@ -319,21 +351,21 @@ pnpm dev          # local dev server
 pnpm lint         # ESLint
 pnpm typecheck    # tsc --noEmit
 pnpm test         # checked-in pure + mocked-service tests (no network/credentials)
+pnpm eval:offline # validate evaluation dataset without network
+pnpm eval         # live Sarvam 105B evaluation (requires SARVAM_API_KEY)
 pnpm build        # production build (cacheComponents enabled)
 pnpm start        # serve production build
 ```
 
-Last verified 27 Dec 2026 (approved audit fixes batch, local):
+Last verified 28 Dec 2026 (M4 batch, local — see section 13 for scope):
 
 - `pnpm typecheck` — passed.
-- `pnpm lint` — 0 errors; 4 warnings in `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` (untracked tooling file, not part of the app, pre-existing baseline).
-- `pnpm test` — **23 tests passed** (`tests/pure.test.mjs` 13 tests + `tests/service.test.mjs` parent with 9 service subtests). Covers privacy/redaction/allowlisted audit payload, inbound parser caps, timeout wrapper, WhatsApp chunk splitting + surrogate safety, order refs/commands/khata intent/new-order intent/item guards/merge, stored language split (`hi-Latn-IN` vs `hi-IN`), clarification localisation/caps, all new reply builders in 4 languages, schema truncation, khata math, and service scenarios for delivery/payment idempotency, udhaar approval/rejection/khata/payment, COD/UPI switch khata cleanup, add-to-confirmed-order merge/cap/explicit new order, item guards/localised model questions, stored language persistence, limits/name sanitisation/khata-intent edge cases, and command guards.
+- `pnpm test` — **33 tests passed** (`tests/pure.test.mjs` 16 tests + `tests/service.test.mjs` parent with 16 service subtests), covering all prior M1–M3/audit scenarios plus M4 order limit, substitutions, voice replies/Mayura transliteration/TTS fallback/opt-out, Mayura clarification translation, photo Vision flows, shopkeeper photo pricing, post-delivery status and updated copy builders.
+- `pnpm eval:offline` — passed: 20 cases validated (hi-IN 14, mr-IN 6); live evaluation not run (needs Sarvam credits).
+- `pnpm lint` — 0 errors; 4 pre-existing warnings in untracked `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` (tooling file, not part of the app); no app warnings.
 - `pnpm build` — passed; routes generated: `/`, `/_not-found`, `/api/health`, `/api/webhooks/twilio`, `/apple-icon.png`, `/icon.svg`, `/manifest.webmanifest`, `/opengraph-image.png`, `/robots.txt`, `/sitemap.xml`.
-- Temp harness regressions: pure assertions (`m2-tests.mjs`): **67 passed**; mocked checkout suite (`m4-checkout-test.mjs`): **15 scenarios passed** (updated for add-to-confirmed-order and explicit new order); mocked stability suite (`m4-stability-test.mjs`): **15 scenarios passed** (updated FIFO/partial-address tests to use explicit "naya order").
-- Real-Sarvam live LLM harness (temp, mocked DB/Twilio, real 105B extraction via local `.env`): last run for checkout extraction — 2-turn order confirmed on turn 2 with address/COD/time; single-message full checkout confirmed; "pay later" → `udhaar`; delivery time phrase captured. Not rerun after the stability/audit-fix guards.
-- Older `m2-service-test.mjs` (31 scenarios) predates auto-confirm and is obsolete; not part of current verification.
-- Live webhook/E2E: `0001` + `0002` applied; shopkeeper reply path verified via Twilio Sandbox earlier. Customer-side live E2E still blocked on (a) applying `0003` + `0004` + `0005`, (b) a second phone joining the Twilio Sandbox, (c) deploying the new commits (Vercel Git connection issue).
-- Earlier live checks (deploy `b55dcfa`): `/api/health` `200`, invalid Twilio signature `401`; `2302cd4` is pushed but not deployed (`/demo.mp4` 404, old HTML served).
+- `node --conditions=react-server --import ./evals/loader.mjs` import check — live eval wrappers resolve (`extractOrderItems`, `findItemIssues`).
+- Previous baseline (27 Dec 2026, `1fb1449`): typecheck/lint/build passed; 23 tests passed; temp harness pure 67, checkout 15, stability 15.
 
 ## Working conventions and gotchas
 
@@ -345,12 +377,13 @@ Last verified 27 Dec 2026 (approved audit fixes batch, local):
   - File-based metadata (`opengraph-image.png`, `icon.svg`, etc.) supplies images automatically; leave `openGraph.images` / `twitter.images` unset in layout metadata so they inherit.
   - The webhook uses `after()` from `next/server` (after the empty TwiML response) for slow processing; `export const maxDuration = 60` gives the LLM reply time to finish. Call `after()` before returning.
 - **Database writes use the server-only Supabase admin client** (`createSupabaseAdminClient` via `SUPABASE_SECRET_KEY`), never a browser client. PostgREST has no multi-statement transaction, so draft item replacement uses insert-new → update-order → delete-old with compensating cleanups; keep that pattern when adding writes.
-- **Do not apply/re-run a migration blindly once applied**; as of 27 Dec 2026 `0001_init_schema.sql` and `0002_pricing_draft.sql` are applied, and `0003_checkout_details.sql`, `0004_reliability.sql` and `0005_order_completion.sql` are the pending migrations (run all three once in order in the Supabase SQL editor). New schema changes go in a new migration.
-- **Checked-in tests** live in `tests/` and run with `pnpm test`; `tests/loader.mjs` resolves `@/` + `.ts` and swaps DB/Twilio/Sarvam/STT for the stubs in `tests/stubs/`. Keep new service behaviour covered there rather than only in temp harnesses. Temp harnesses under `C:\Users\Dream Computer\AppData\Local\Temp\opencode\` are scratch only.
+- **Do not apply/re-run a migration blindly once applied**; as of 28 Dec 2026 `0001`–`0005` are applied per user confirmation, and `0006_m4_media_and_substitutions.sql` is the pending migration (adds `order_items.substitute` + private `sarvdukaan-media` Storage bucket). New schema changes go in a new migration.
+- **Checked-in tests** live in `tests/` and run with `pnpm test`; `tests/loader.mjs` resolves `@/` + `.ts` and swaps DB/Twilio/Sarvam (LLM/STT/TTS/translate/vision) and Supabase storage for the stubs in `tests/stubs/`. Keep new service behaviour covered there rather than only in temp harnesses. Temp harnesses under `C:\Users\Dream Computer\AppData\Local\Temp\opencode\` are scratch only.
+- **Evaluation runner** lives in `evals/` (`evals/run.mjs` + `evals/loader.mjs`, scripts `pnpm eval` / `pnpm eval:offline`). Live mode imports the real `@/lib/sarvam/llm` via the eval loader and needs `SARVAM_API_KEY`; offline mode validates the JSONL dataset only. Keep exported dataset fields stable (`id`, `language`, `script`, `input`, `expected.items`, `expected.needsClarification`).
 - **Checkout/repeat-order invariants**: a customer message with new items starts a new order even while older orders are `confirmed`/`accepted`; only `draft` and `priced` orders lock the conversation to that order. An order is auto-confirmed when items are clear and both a delivery address and payment mode are known (stated now or saved on `customers`); missing details are asked together in one reply. Delivery time is optional and displayed as ASAP when unset. Payment modes are `cash` (COD), `upi` (pay now/before) and `udhaar` (pay later/khata); cards are unsupported and vague timing words must not map to a mode. Customer defaults are saved only on confirmation or an address/payment-only first message. "Same as last time" rebuilds the latest accepted/delivered order without an extraction call and resets delivery time to ASAP.
 - **Reliability invariants (stability batch)**: messages are rate-limited to 15/min per phone before locking (fail-open if counting fails), then serialised per normalized phone by `withConversationLock` (90s TTL, 25s wait). Drafts expire after 60 minutes and confirmed/priced orders after 24 hours. Confirmed orders are priced FIFO unless the shopkeeper includes a valid `#REF`; customer/shop messages carry short refs derived from order ids. Confirmed/priced/accepted orders can be cancelled or have address/payment/time edited; priced edits keep the existing total and notify the shopkeeper. Vague addresses fall back to saved defaults, partial flat/house corrections merge, cards are rejected, invalid delivery times are clarified and block auto-confirm. Customer order notifications must stay truthful when the shopkeeper send fails.
-- **Pricing invariants (Milestone 2 + FIFO update)**: the shopkeeper must state the final total — the model never computes or invents it. Item prices are per ordered unit; unavailable items are excluded from the subtotal; an unstated delivery charge is derived deterministically as `total − subtotal`; arithmetic mismatches block the bill and ask the shopkeeper. Partial replies live in `orders.pricing_draft` and are cleared on pricing/reopen/cancel. Pricing replies work from text or voice-note transcripts. A shopkeeper reply without `#REF` targets the oldest `confirmed` order; unknown refs do not call the pricing model.
-- **Voice-note invariants (Milestone 3)**: only `audio/*` attachments are transcribed, with Saaras v4 `mode: "codemix"` and automatic language detection; the transcript feeds the existing order/pricing flows. Empty transcripts, STT/download failures and over-30-second audio get a localised retry prompt without changing order state. Audio is never persisted; photos and other non-audio media still get the unsupported reply, and replies remain text-only until M4 (Bulbul).
+- **Pricing invariants (Milestone 2 + FIFO update + substitutions)**: the shopkeeper must state the final total — the model never computes or invents it. Item prices are per ordered unit; unavailable items are excluded from the subtotal; an unstated delivery charge is derived deterministically as `total − subtotal`; arithmetic mismatches block the bill and ask the shopkeeper. Partial replies live in `orders.pricing_draft` and are cleared on pricing/reopen/cancel. Pricing replies work from text, voice-note transcripts or shopkeeper photos. A shopkeeper reply without `#REF` targets the oldest `confirmed` order; unknown refs do not call the pricing model. A proposed replacement is explicit `substitute` data (never merged into `note`), only valid while unavailable, stored on `order_items.substitute`, shown as old → new on bill/speech, and accepts/rejects with the total.
+- **Media invariants (M3 + M4)**: inbound audio (`audio/*`) is transcribed with Saaras v4 (`mode: "codemix"`, auto language detection); if both audio and image are attached, audio wins. Without audio, an image (`image/*` except SVG) is downloaded in memory and parsed with Sarvam Vision (30s budget), and extracted text + caption feeds the normal customer extraction or shopkeeper pricing flow. Other attachments get a localised unsupported-media reply; unreadable/empty photos get a localised retry prompt without changing order state. Inbound media is never persisted; outbound voice replies are synthesized as OGG/Opus via Bulbul, uploaded to private Storage with random paths + one-hour signed URLs, and fall back silently to text on any failure. Voice replies attach to confirmations, shopkeeper new-order notifications and bills (read-aloud total + substitutions); `VOICE_REPLIES_ENABLED=false` disables them. Keep Mayura and TTS calls out of the critical path failure modes (graceful fallback), and never translate canonical item names or numbers. `status` with no active order uses `findLatestOrderForCustomer`; >25-item extraction throws `OrderTooManyItemsError` (never retried) and gets the friendly 25-item reply.
 - **Windows / PowerShell** is the development shell. Git may warn about LF → CRLF conversion; harmless. pnpm writes progress to stderr.
 - **`AGENTS.md`** at the repo root is generated by `next dev` and is intentionally left untracked; do not include it in commits.
 - **Visual assets** are hand-coded SVG plus raster icons/share card rendered with headless Chrome from those SVGs. External AI image generation was unavailable (empty API balance), so do not rely on it without checking; keep adding vector art where possible.
@@ -381,15 +414,19 @@ src/
    ├─ site.ts                            SITE_URL / metadata constants
    ├─ db/                                client, types, shops, customers, orders, locks, webhook-events
    ├─ orders/                            types, state, khata, schemas, pricing,
-   │                                     voice, guards, conversation, service
+   │                                     voice, photo, localize, voice-reply,
+   │                                     guards, conversation, service
    ├─ sarvam/                            client, stt, llm, translate, tts, vision
-   ├─ supabase/                          admin + browser clients
+   ├─ supabase/                          admin + browser clients, storage (voice replies)
    └─ twilio/                            client, media download, inbound parser, verify
 supabase/migrations/0001_init_schema.sql
 supabase/migrations/0002_pricing_draft.sql
 supabase/migrations/0003_checkout_details.sql
 supabase/migrations/0004_reliability.sql
-evals/                                   README + sample cases
+supabase/migrations/0005_order_completion.sql
+supabase/migrations/0006_m4_media_and_substitutions.sql
+evals/                                   README, loader, runner + 20 sample cases
+tests/                                   loader + stubs + pure/service tests
 ```
 
 ## Git history

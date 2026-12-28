@@ -28,7 +28,7 @@ export function DemoVideo() {
           </h2>
           <p className="mt-4 text-base leading-7 text-forest-900/70">
             Customer voice note → Saaras v4 transcript → Sarvam 105B item list →
-            the shopkeeper&apos;s bill → total accepted.
+            the shopkeeper&apos;s bill, read aloud with Bulbul → total accepted.
           </p>
         </div>
 
@@ -50,18 +50,18 @@ export function DemoVideo() {
                   <PlayIcon className="h-5 w-5 translate-x-px" />
                 </span>
                 <p className="font-display text-2xl font-semibold">
-                  Demo video coming soon
+                  Demo video
                 </p>
                 <p className="max-w-md text-sm leading-6 text-cream-50/65">
-                  A 15-second walkthrough of a voice-note order, shopkeeper
-                  pricing and total confirmation is on its way.
+                  The 15-second walkthrough recording is unavailable right now.
+                  Try the live WhatsApp ordering flow at sarvdukaan.saibende.in.
                 </p>
               </div>
             )}
           </div>
           <p className="mt-4 text-center text-xs leading-5 text-forest-900/55">
-            Built with Sarvam Saaras v4 and Sarvam 105B. Live ordering runs on
-            WhatsApp at sarvdukaan.saibende.in.
+            Built with Sarvam Saaras v4, Sarvam 105B, Mayura, Bulbul v4 Flash and
+            Sarvam Vision. Live ordering runs on WhatsApp at sarvdukaan.saibende.in.
           </p>
         </div>
       </div>

@@ -27,7 +27,10 @@ function cloneOrder(order) {
       (order.paymentMode === "udhaar" ? "pending" : null),
     pendingQuestions: [...order.pendingQuestions],
     pricingDraft: order.pricingDraft ? structuredClone(order.pricingDraft) : null,
-    items: order.items.map((item) => ({ ...item })),
+    items: order.items.map((item) => ({
+      ...item,
+      substitute: item.substitute ?? null,
+    })),
   };
 }
 
@@ -166,6 +169,11 @@ export async function findConfirmedOrdersForShop(_db, shopId) {
     .map(cloneOrder);
 }
 
+export async function findLatestOrderForCustomer(_db, customerId) {
+  const matches = state().orders.filter((order) => order.customerId === customerId);
+  return matches.length > 0 ? cloneOrder(matches.at(-1)) : null;
+}
+
 export async function findLastReorderableOrder(_db, customerId) {
   const matches = state().orders.filter(
     (order) =>
@@ -242,6 +250,7 @@ export async function createDraftOrder(_db, input) {
       unitPrice: null,
       available: null,
       note: item.note,
+      substitute: item.substitute ?? null,
     })),
   };
   for (const item of order.items) item.orderId = order.id;
@@ -272,6 +281,7 @@ export async function replaceDraftOrderItems(_db, input) {
     unitPrice: null,
     available: null,
     note: item.note,
+    substitute: item.substitute ?? null,
   }));
   touchOrder(order);
   return cloneOrder(order);
@@ -314,6 +324,9 @@ export async function priceOrder(_db, input) {
     item.available = itemInput.available;
     item.unitPrice = itemInput.available ? itemInput.unitPrice : null;
     item.note = itemInput.note;
+    item.substitute = itemInput.available
+      ? null
+      : (itemInput.substitute ?? null);
   }
   order.status = "priced";
   order.deliveryCharge = input.deliveryCharge;
@@ -561,6 +574,7 @@ export async function addItemsToConfirmedOrder(_db, input) {
       unitPrice: null,
       available: null,
       note: addition.note,
+      substitute: addition.substitute ?? null,
     });
   }
   touchOrder(order);

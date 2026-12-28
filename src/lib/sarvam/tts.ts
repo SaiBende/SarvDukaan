@@ -1,6 +1,8 @@
 import "server-only";
 
 import type { SarvamAI } from "sarvamai";
+import { withTimeout } from "@/lib/async";
+import { MAX_TTS_CALL_MS } from "@/lib/orders/limits";
 import { getSarvamClient, SARVAM_MODELS } from "./client";
 
 export interface SynthesizeInput {
@@ -14,6 +16,8 @@ export interface SynthesizeInput {
    */
   outputCodec?: SarvamAI.TextToSpeechOutputAudioCodec;
   sampleRate?: number;
+  /** Normalises numbers and currency before synthesis. */
+  enablePreprocessing?: boolean;
 }
 
 export interface SynthesizedAudio {
@@ -35,14 +39,19 @@ const MIME_TYPES: Partial<Record<SarvamAI.TextToSpeechOutputAudioCodec, string>>
 export async function synthesizeSpeech(input: SynthesizeInput): Promise<SynthesizedAudio> {
   const outputCodec = input.outputCodec ?? "opus";
 
-  const response = await getSarvamClient().textToSpeech.convert({
-    text: input.text,
-    language_code: input.languageCode,
-    speaker: input.speaker,
-    model: SARVAM_MODELS.tts,
-    output_audio_codec: outputCodec,
-    speech_sample_rate: input.sampleRate ?? 24000,
-  });
+  const response = await withTimeout(
+    getSarvamClient().textToSpeech.convert({
+      text: input.text,
+      language_code: input.languageCode,
+      speaker: input.speaker,
+      model: SARVAM_MODELS.tts,
+      output_audio_codec: outputCodec,
+      speech_sample_rate: input.sampleRate ?? 24000,
+      enable_preprocessing: input.enablePreprocessing ?? true,
+    }),
+    MAX_TTS_CALL_MS,
+    "Sarvam TTS",
+  );
 
   const encoded = response.audios[0];
   if (!encoded) {

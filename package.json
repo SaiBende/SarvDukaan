@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --no-warnings --conditions=react-server --import ./tests/loader.mjs --test tests/pure.test.mjs tests/service.test.mjs"
+    "test": "node --no-warnings --conditions=react-server --import ./tests/loader.mjs --test tests/pure.test.mjs tests/service.test.mjs",
+    "eval": "node --no-warnings --conditions=react-server --import ./evals/loader.mjs evals/run.mjs",
+    "eval:offline": "node --no-warnings --conditions=react-server --import ./evals/loader.mjs evals/run.mjs --offline"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

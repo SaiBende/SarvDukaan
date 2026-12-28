@@ -37,7 +37,7 @@ const products = [
     modelId: "bulbul:v4-flash",
     role: "Text to speech",
     description:
-      "Speaks order summaries, read-aloud totals and udhaar reminders. OGG/Opus output lands on WhatsApp as a native voice-note bubble.",
+      "Speaks order summaries, confirmations and read-aloud totals in the recipient's language. OGG/Opus output lands on WhatsApp as a native voice-note bubble.",
     icon: VolumeIcon,
   },
   {

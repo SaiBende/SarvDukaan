@@ -30,6 +30,10 @@ import {
   buildOrderItemsAddedReply,
   buildOrderTooManyItemsReply,
   buildPaymentRecordedReply,
+  buildPhotoExtractionFailedReply,
+  buildPricedBillReply,
+  buildPricedBillSpeech,
+  buildShopkeeperPhotoExtractionFailedReply,
   buildShopkeeperTotalAcceptedMessage,
   buildShopUdhaarApprovedAck,
   buildShopUdhaarPendingAsk,
@@ -39,11 +43,23 @@ import {
   buildUdhaarApprovedCustomerReply,
   buildUdhaarRejectedCustomerReply,
   detectReplyLanguage,
+  questionMatchesReplyLanguage,
   replyLanguageFromStored,
   sanitizeClarifyingQuestions,
   toStoredLanguage,
 } from "@/lib/orders/conversation";
-import { normalizeOrderDraft } from "@/lib/orders/schemas";
+import {
+  findImageMedia,
+  imageMediaFilename,
+  isImageContentType,
+} from "@/lib/orders/photo";
+import { mergeOrderPricing, resolveOrderPricing } from "@/lib/orders/pricing";
+import {
+  normalizeOrderDraft,
+  normalizeOrderPricing,
+  OrderTooManyItemsError,
+} from "@/lib/orders/schemas";
+import { sanitizeSpeechText, voiceProfileFor } from "@/lib/orders/voice-reply";
 import {
   maskPhone,
   redactSensitiveText,
@@ -473,4 +489,239 @@ test("khata balance: udhaar minus payments, rounded to paise", () => {
     ]),
     169.75,
   );
+});
+
+test("schemas: more than 25 items throws a user-facing order limit error", () => {
+  const items = Array.from({ length: 26 }, (_, index) => ({
+    name: `item${index + 1}`,
+    quantity: 1,
+    unit: "kg",
+    note: null,
+  }));
+  assert.throws(
+    () => normalizeOrderDraft({ items, unclear: [] }),
+    (error) =>
+      error instanceof OrderTooManyItemsError &&
+      error.name === "OrderTooManyItemsError" &&
+      error.itemCount === 26 &&
+      error.maxItems === 25,
+  );
+  const draft = normalizeOrderDraft({ items: items.slice(0, 25), unclear: [] });
+  assert.equal(draft.items.length, 25);
+});
+
+test("schemas and pricing: substitutions normalise, merge and resolve old → new", () => {
+  const normalized = normalizeOrderPricing({
+    items: [
+      {
+        position: 0,
+        available: false,
+        unitPrice: null,
+        note: "  out of stock ",
+        substitute: "  Britannia atta  ",
+      },
+      {
+        position: 1,
+        available: true,
+        unitPrice: 30,
+        note: null,
+        substitute: "should be cleared",
+      },
+    ],
+    deliveryCharge: null,
+    total: null,
+    unclear: [],
+  });
+  assert.equal(normalized.items[0].substitute, "Britannia atta");
+  assert.equal(normalized.items[0].note, "out of stock");
+  assert.equal(normalized.items[1].substitute, null);
+
+  const previous = normalizeOrderPricing({
+    items: [
+      {
+        position: 0,
+        available: false,
+        unitPrice: null,
+        note: "out of stock",
+        substitute: "Britannia atta",
+      },
+    ],
+    deliveryCharge: null,
+    total: null,
+    unclear: [],
+  });
+  const kept = mergeOrderPricing(previous, {
+    items: [
+      { position: 0, available: false, unitPrice: null, note: null, substitute: null },
+    ],
+    deliveryCharge: 20,
+    total: 50,
+    unclear: [],
+  });
+  assert.equal(kept.items[0].substitute, "Britannia atta");
+  assert.equal(kept.items[0].note, "out of stock");
+
+  const replaced = mergeOrderPricing(kept, {
+    items: [
+      { position: 0, available: false, unitPrice: null, note: null, substitute: "Amul atta" },
+    ],
+    deliveryCharge: null,
+    total: null,
+    unclear: [],
+  });
+  assert.equal(replaced.items[0].substitute, "Amul atta");
+
+  const availableAgain = mergeOrderPricing(replaced, {
+    items: [
+      { position: 0, available: true, unitPrice: 55, note: null, substitute: null },
+    ],
+    deliveryCharge: null,
+    total: null,
+    unclear: [],
+  });
+  assert.equal(availableAgain.items[0].available, true);
+  assert.equal(availableAgain.items[0].substitute, null);
+  assert.equal(availableAgain.items[0].note, null);
+
+  const orderItems = [
+    {
+      id: "i1",
+      orderId: "o1",
+      name: "atta",
+      quantity: 2,
+      unit: "kg",
+      unitPrice: null,
+      available: null,
+      note: null,
+      substitute: null,
+    },
+    {
+      id: "i2",
+      orderId: "o1",
+      name: "Parle-G",
+      quantity: 1,
+      unit: "packet",
+      unitPrice: null,
+      available: null,
+      note: null,
+      substitute: null,
+    },
+  ];
+  const resolution = resolveOrderPricing(
+    {
+      items: [
+        {
+          position: 0,
+          available: false,
+          unitPrice: null,
+          note: null,
+          substitute: "Britannia atta",
+        },
+        { position: 1, available: true, unitPrice: 30, note: null, substitute: null },
+      ],
+      deliveryCharge: 20,
+      total: 50,
+      unclear: [],
+    },
+    orderItems,
+  );
+  assert.equal(resolution.ok, true);
+  if (resolution.ok) {
+    assert.equal(resolution.pricing.items[0].available, false);
+    assert.equal(resolution.pricing.items[0].substitute, "Britannia atta");
+    assert.equal(resolution.pricing.items[0].lineTotal, null);
+    assert.equal(resolution.pricing.items[1].substitute, null);
+    assert.equal(resolution.pricing.subtotal, 30);
+    assert.equal(resolution.pricing.deliveryCharge, 20);
+    assert.equal(resolution.pricing.total, 50);
+  }
+});
+
+test("conversation: substitutions, speech, photo and translation helpers cover all languages", () => {
+  const billItems = [
+    {
+      name: "atta",
+      quantity: 2,
+      unit: "kg",
+      available: false,
+      unitPrice: null,
+      note: null,
+      substitute: "Britannia atta",
+    },
+    {
+      name: "Parle-G",
+      quantity: 1,
+      unit: "packet",
+      available: true,
+      unitPrice: 30,
+      note: null,
+      substitute: null,
+    },
+  ];
+
+  for (const language of LANGUAGES) {
+    const bill = buildPricedBillReply({
+      items: billItems,
+      deliveryCharge: 20,
+      total: 50,
+      paymentMode: "cash",
+      orderRef: "ABC123",
+      language,
+    });
+    assert.match(bill, /atta → Britannia atta/);
+    assert.doesNotMatch(bill, /\{[a-zA-Z]+\}/);
+    assert.match(bill, /50/);
+
+    const speech = buildPricedBillSpeech({
+      total: 50,
+      deliveryCharge: 20,
+      itemCount: 2,
+      paymentMode: "cash",
+      substitutions: [{ oldName: "atta", newName: "Britannia atta" }],
+      language,
+    });
+    assert.match(speech, /Britannia atta/);
+    assert.match(speech, /50/);
+    assert.doesNotMatch(speech, /\{[a-zA-Z]+\}/);
+
+    const photoFailed = buildPhotoExtractionFailedReply(language);
+    const shopPhotoFailed = buildShopkeeperPhotoExtractionFailedReply(language);
+    assert.ok(photoFailed.length > 0 && !/\{[a-zA-Z]+\}/.test(photoFailed));
+    assert.ok(shopPhotoFailed.length > 0 && !/\{[a-zA-Z]+\}/.test(shopPhotoFailed));
+  }
+
+  assert.equal(questionMatchesReplyLanguage("How much atta?", "english"), true);
+  assert.equal(questionMatchesReplyLanguage("How much atta?", "hindi"), false);
+  assert.equal(questionMatchesReplyLanguage("आटा कितना?", "hindi"), true);
+  assert.equal(questionMatchesReplyLanguage("आटा कितना?", "marathi"), false);
+  assert.equal(questionMatchesReplyLanguage("आटा किती पाहिजे?", "marathi"), true);
+  assert.equal(questionMatchesReplyLanguage("2 kg atta bhej do?", "hinglish"), true);
+
+  assert.equal(isImageContentType("image/jpeg"), true);
+  assert.equal(isImageContentType("IMAGE/PNG; charset=binary"), true);
+  assert.equal(isImageContentType("image/svg+xml"), false);
+  assert.equal(isImageContentType("application/pdf"), false);
+  assert.equal(imageMediaFilename("image/png"), "whatsapp-order-photo.png");
+  assert.equal(imageMediaFilename("image/webp"), "whatsapp-order-photo.webp");
+  assert.equal(imageMediaFilename("application/pdf"), "whatsapp-order-photo.jpg");
+  assert.equal(
+    findImageMedia([
+      { url: "https://cdn/audio", contentType: "audio/ogg" },
+      { url: "https://cdn/photo", contentType: "image/jpeg" },
+    ])?.url,
+    "https://cdn/photo",
+  );
+  assert.equal(
+    findImageMedia([{ url: "https://cdn/audio", contentType: "audio/ogg" }]),
+    null,
+  );
+
+  const spoken = sanitizeSpeechText("• Total ₹170\n— Paid", "hinglish");
+  assert.match(spoken, /rupaye 170/);
+  assert.doesNotMatch(spoken, /[•₹\n]/);
+  assert.equal(sanitizeSpeechText("Total ₹50", "english"), "Total rupees 50");
+  assert.equal(voiceProfileFor("hinglish").languageCode, "hi-IN");
+  assert.equal(voiceProfileFor("hindi").speaker, "ritu_hi_customer");
+  assert.equal(voiceProfileFor("marathi").languageCode, "mr-IN");
+  assert.equal(voiceProfileFor("english").languageCode, "en-IN");
 });

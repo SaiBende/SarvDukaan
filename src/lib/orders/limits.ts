@@ -1,6 +1,8 @@
 /** Shared input/output limits for WhatsApp messages, LLM calls and orders. */
 export const MAX_INBOUND_TEXT_LENGTH = 2000;
 export const MAX_ORDER_ITEMS = 25;
+/** Extraction can return more than the order cap so the bot can explain the limit. */
+export const MAX_EXTRACTED_ORDER_ITEMS = MAX_ORDER_ITEMS * 2;
 export const MAX_ORDER_QUESTIONS = 8;
 export const MAX_ORDER_QUESTION_LENGTH = 300;
 export const MAX_ORDER_ITEM_NAME_LENGTH = 120;
@@ -18,3 +20,8 @@ export const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 export const MAX_LLM_CALL_MS = 35_000;
 export const MAX_STT_CALL_MS = 25_000;
 export const MAX_MEDIA_DOWNLOAD_MS = 20_000;
+export const MAX_TRANSLATE_CALL_MS = 15_000;
+export const MAX_TTS_CALL_MS = 15_000;
+export const MAX_VISION_PARSE_MS = 30_000;
+export const MAX_STORAGE_CALL_MS = 10_000;
+export const MAX_TTS_TEXT_LENGTH = 1200;

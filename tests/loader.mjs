@@ -15,6 +15,10 @@ const serviceStubs = {
   "@/lib/twilio/client": path.join(stubDir, "twilio.mjs"),
   "@/lib/sarvam/llm": path.join(stubDir, "sarvam.mjs"),
   "@/lib/sarvam/stt": path.join(stubDir, "stt.mjs"),
+  "@/lib/sarvam/tts": path.join(stubDir, "tts.mjs"),
+  "@/lib/sarvam/translate": path.join(stubDir, "translate.mjs"),
+  "@/lib/sarvam/vision": path.join(stubDir, "vision.mjs"),
+  "@/lib/supabase/storage": path.join(stubDir, "storage.mjs"),
 };
 
 function resolveTsCandidate(basePath) {

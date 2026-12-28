@@ -19,6 +19,7 @@ export interface ResolvedPricingItem {
   unitPrice: number | null;
   lineTotal: number | null;
   note: string | null;
+  substitute: string | null;
 }
 
 export interface ResolvedOrderPricing {
@@ -63,6 +64,12 @@ export function mergeOrderPricing(
           ? null
           : (item.unitPrice ?? old?.unitPrice ?? null),
       note: item.note ?? (availabilityChanged ? null : (old?.note ?? null)),
+      // A substitute only makes sense while the original item is unavailable.
+      substitute:
+        available === false
+          ? ((item.substitute ??
+            (availabilityChanged ? null : (old?.substitute ?? null))) ?? null)
+          : null,
     });
   }
 
@@ -78,7 +85,10 @@ export function hasPricingData(pricing: OrderPricing): boolean {
   return (
     pricing.items.some(
       (item) =>
-        item.available !== null || item.unitPrice !== null || item.note !== null,
+        item.available !== null ||
+        item.unitPrice !== null ||
+        item.note !== null ||
+        Boolean(item.substitute),
     ) ||
     pricing.deliveryCharge !== null ||
     pricing.total !== null
@@ -135,6 +145,10 @@ export function resolveOrderPricing(
           ? roundMoney(unitPrice * item.quantity)
           : null,
       note: entry?.note ?? null,
+      substitute:
+        available === false && entry?.substitute
+          ? entry.substitute
+          : null,
     };
   });
 

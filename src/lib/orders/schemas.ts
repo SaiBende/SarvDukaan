@@ -99,7 +99,15 @@ export const orderItemPricingSchema = z.object({
     .min(1)
     .max(MAX_ORDER_NOTE_LENGTH)
     .nullable()
-    .describe("Optional qualifier such as out-of-stock reason or substitute"),
+    .describe("Optional qualifier such as out-of-stock reason"),
+  substitute: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_ORDER_NOTE_LENGTH)
+    .nullable()
+    .default(null)
+    .describe("Replacement item proposed by the shopkeeper when the item is unavailable"),
 });
 
 export const orderPricingSchema = z.object({
@@ -142,6 +150,23 @@ export class OrderDraftFormatError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "OrderDraftFormatError";
+  }
+}
+
+/**
+ * Thrown when extraction finds more items than a single order can hold.
+ * This is a user-facing limit, not a model formatting error, so callers reply
+ * with a friendly 25-item message instead of retrying the extraction call.
+ */
+export class OrderTooManyItemsError extends Error {
+  readonly itemCount: number;
+  readonly maxItems: number;
+
+  constructor(itemCount: number, maxItems: number) {
+    super(`Order has ${itemCount} items; maximum is ${maxItems}`);
+    this.name = "OrderTooManyItemsError";
+    this.itemCount = itemCount;
+    this.maxItems = maxItems;
   }
 }
 
@@ -225,6 +250,10 @@ export function normalizeOrderDraft(input: unknown): OrderDraft {
   }
 
   const record = input as Record<string, unknown>;
+
+  if (Array.isArray(record.items) && record.items.length > MAX_ORDER_ITEMS) {
+    throw new OrderTooManyItemsError(record.items.length, MAX_ORDER_ITEMS);
+  }
 
   const items = Array.isArray(record.items)
     ? record.items.map((item) => {
@@ -323,6 +352,7 @@ export function normalizeOrderPricing(input: unknown): OrderPricing {
         if (!item || typeof item !== "object" || Array.isArray(item)) return item;
         const raw = item as Record<string, unknown>;
         const note = normalizeOptionalText(raw.note);
+        const substitute = normalizeOptionalText(raw.substitute);
         return {
           ...raw,
           available: raw.available ?? null,
@@ -336,6 +366,12 @@ export function normalizeOrderPricing(input: unknown): OrderPricing {
             typeof note === "string"
               ? truncateText(note, MAX_ORDER_NOTE_LENGTH)
               : note,
+          substitute:
+            raw.available === true
+              ? null
+              : typeof substitute === "string"
+                ? truncateText(substitute, MAX_ORDER_NOTE_LENGTH)
+                : substitute,
         };
       })
     : record.items;

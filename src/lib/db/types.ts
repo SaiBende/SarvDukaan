@@ -68,6 +68,8 @@ export interface OrderItemRow {
   unit_price: number | null;
   available: boolean | null;
   note: string | null;
+  /** Replacement offered by the shopkeeper when unavailable (migration 0006). */
+  substitute?: string | null;
   position: number;
   created_at: string;
 }

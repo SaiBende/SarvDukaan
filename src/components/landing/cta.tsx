@@ -6,8 +6,8 @@ import {
 import { GITHUB_URL } from "@/lib/site";
 
 const checks = [
-  { label: "Items confirmed", detail: "Clarity before pricing" },
-  { label: "Total confirmed", detail: "No surprise charges" },
+  { label: "Items confirmed", detail: "Voice · Photo · Text" },
+  { label: "Total confirmed", detail: "No hidden charges" },
   { label: "Payment recorded", detail: "Cash · UPI · Udhaar" },
 ];
 
@@ -34,9 +34,11 @@ export function Cta() {
                 Bolo, aur order ho gaya.
               </h2>
               <p className="mt-4 max-w-xl text-base leading-7 text-forest-900/75">
-                SarvDukaan is in active development for the Sarvam Year-End
-                Hackathon. Watch the 15-second demo, try the live WhatsApp
-                ordering flow, or explore the code, architecture and evaluation
+                SarvDukaan is a working WhatsApp ordering assistant built for
+                the Sarvam Year-End Hackathon — voice notes, photo lists,
+                shopkeeper totals, substitutions and udhaar khata, all in the
+                customer&apos;s language. Watch the 15-second demo, try the live
+                WhatsApp flow, or explore the code, architecture and evaluation
                 set on GitHub.
               </p>
               <div className="mt-7 flex flex-wrap items-center gap-3">

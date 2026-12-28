@@ -13,6 +13,7 @@ process.env.SUPABASE_SECRET_KEY = "test-secret";
 const { processInboundWhatsAppMessage } = await import("@/lib/orders/service");
 const { orderRef } = await import("@/lib/orders/guards");
 const { MAX_INBOUND_TEXT_LENGTH } = await import("@/lib/orders/limits");
+const { OrderTooManyItemsError } = await import("@/lib/orders/schemas");
 
 const CUSTOMER = "whatsapp:+919876543210";
 const CUSTOMER_E164 = "+919876543210";
@@ -55,11 +56,47 @@ function makeItems(count) {
 function pricingResponse(total = 170, deliveryCharge = 20) {
   return {
     items: [
-      { position: 0, available: true, unitPrice: 60, note: null },
-      { position: 1, available: true, unitPrice: 30, note: null },
+      {
+        position: 0,
+        available: true,
+        unitPrice: 60,
+        note: null,
+        substitute: null,
+      },
+      {
+        position: 1,
+        available: true,
+        unitPrice: 30,
+        note: null,
+        substitute: null,
+      },
     ],
     deliveryCharge,
     total,
+    unclear: [],
+  };
+}
+
+function substitutionPricingResponse() {
+  return {
+    items: [
+      {
+        position: 0,
+        available: false,
+        unitPrice: null,
+        note: null,
+        substitute: "Britannia atta",
+      },
+      {
+        position: 1,
+        available: true,
+        unitPrice: 30,
+        note: null,
+        substitute: null,
+      },
+    ],
+    deliveryCharge: 20,
+    total: 50,
     unclear: [],
   };
 }
@@ -79,10 +116,26 @@ function reset({ extractions = [], pricing = [] } = {}) {
     pricingCalls: [],
     downloadCalls: [],
     transcriptionCalls: [],
+    ttsCalls: [],
+    translateCalls: [],
+    transliterateCalls: [],
+    identifyCalls: [],
+    visionCalls: [],
+    uploadCalls: [],
     extractionQueue: [...extractions],
     pricingQueue: [...pricing],
     transcriptionQueue: [],
+    visionQueue: [],
+    translateQueue: [],
+    transliterateQueue: [],
+    ttsQueue: [],
+    uploadQueue: [],
     downloadError: null,
+    visionError: null,
+    ttsError: null,
+    translateError: null,
+    transliterateError: null,
+    uploadError: null,
     failSendTo: null,
     lockCalls: [],
     lockQueues: {},
@@ -626,5 +679,227 @@ test("service scenarios", async (t) => {
     assert.equal(state.orders[0].status, "confirmed");
     assert.equal(customerMessages(state).length, customersBefore);
     assert.match(lastShop(state), /pending order nahi/i);
+  });
+
+  await t.test("post-delivery status query reads the latest order without calling the model", async () => {
+    const { state: initial, ref } = await orderToAccepted();
+    let state = initial;
+    state = await send({ from: SHOPKEEPER, body: `delivered #${ref}` });
+    assert.equal(state.orders[0].status, "delivered");
+    const extractionsBefore = state.extractionCalls.length;
+    state = await send({ body: "order status" });
+    assert.equal(state.extractionCalls.length, extractionsBefore);
+    assert.match(lastCustomer(state), /Delivered/i);
+    assert.match(lastCustomer(state), new RegExp(`#${ref}`));
+
+    reset({ extractions: [] });
+    state = await send({ body: "order status" });
+    assert.equal(state.extractionCalls.length, 0);
+    assert.match(lastCustomer(state), /order/i);
+  });
+
+  await t.test("more than 25 extracted items gets the friendly order limit reply", async () => {
+    reset({ extractions: [new OrderTooManyItemsError(26, 25)] });
+    const state = await send({ body: "26 items ka order bhej do" });
+    assert.equal(state.orders.length, 0);
+    assert.equal(state.extractionCalls.length, 1);
+    assert.match(lastCustomer(state), /25/);
+    assert.match(lastCustomer(state), /items/i);
+    assert.doesNotMatch(lastCustomer(state), /technical/i);
+  });
+
+  await t.test("voice replies use Bulbul OGG/Opus and Mayura transliteration with text fallback", async () => {
+    reset({ extractions: [fullOrder()] });
+    globalThis.__m2.transliterateQueue = ["आपका ऑर्डर कन्फर्म हो गया है"];
+    let state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "confirmed");
+    assert.ok(state.transliterateCalls.length >= 1);
+    assert.deepEqual(
+      {
+        source: state.transliterateCalls[0].sourceLanguage,
+        target: state.transliterateCalls[0].targetLanguage,
+      },
+      { source: "en-IN", target: "hi-IN" },
+    );
+    assert.ok(
+      state.ttsCalls.some(
+        (call) =>
+          call.languageCode === "hi-IN" &&
+          call.speaker === "ritu_hi_customer" &&
+          call.outputCodec === "opus",
+      ),
+    );
+    assert.ok(
+      state.ttsCalls.some((call) => call.text === "आपका ऑर्डर कन्फर्म हो गया है"),
+    );
+    assert.ok(state.uploadCalls.length >= 1);
+    assert.ok(
+      state.uploadCalls.every(
+        (call) =>
+          call.contentType === "audio/ogg" &&
+          call.path.startsWith("voice-replies/"),
+      ),
+    );
+    const customerVoice = state.sent.find(
+      (message) => message.to === CUSTOMER_E164 && message.mediaUrl,
+    );
+    const shopVoice = state.sent.find(
+      (message) => message.to === SHOPKEEPER_E164 && message.mediaUrl,
+    );
+    assert.ok(customerVoice);
+    assert.ok(shopVoice);
+    assert.match(customerVoice.mediaUrl, /^https:\/\/storage\.test\/voice-replies\//);
+
+    // TTS/storage failure degrades to text without failing the order flow.
+    reset({ extractions: [fullOrder()] });
+    globalThis.__m2.ttsError = new Error("tts unavailable");
+    state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "confirmed");
+    assert.ok(state.ttsCalls.length > 0);
+    assert.equal(state.uploadCalls.length, 0);
+    assert.equal(state.sent.some((message) => message.mediaUrl), false);
+    assert.match(lastCustomer(state), /confirm ho gaya/i);
+
+    // Explicit opt-out keeps replies text-only.
+    const previous = process.env.VOICE_REPLIES_ENABLED;
+    process.env.VOICE_REPLIES_ENABLED = "false";
+    try {
+      reset({ extractions: [fullOrder()] });
+      state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+      assert.equal(state.ttsCalls.length, 0);
+      assert.equal(state.sent.some((message) => message.mediaUrl), false);
+    } finally {
+      if (previous === undefined) delete process.env.VOICE_REPLIES_ENABLED;
+      else process.env.VOICE_REPLIES_ENABLED = previous;
+    }
+  });
+
+  await t.test("Mayura translates model clarifying questions to the customer language", async () => {
+    reset({
+      extractions: [
+        draft({
+          items: [{ name: "atta", quantity: 2, unit: null, note: null }],
+          unclear: ["How much atta do you want?"],
+          deliveryAddress: "12 MG Road, Pune 411001",
+          paymentMode: "cash",
+        }),
+      ],
+    });
+    globalThis.__m2.translateQueue = ["आटा कितना चाहिए?"];
+    const state = await send({ body: "2 किलो आटा चाहिए, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "draft");
+    assert.equal(state.translateCalls.length, 1);
+    assert.deepEqual(
+      {
+        source: state.translateCalls[0].sourceLanguage,
+        target: state.translateCalls[0].targetLanguage,
+      },
+      { source: "auto", target: "hi-IN" },
+    );
+    assert.equal(state.orders[0].pendingQuestions[0], "आटा कितना चाहिए?");
+    assert.match(lastCustomer(state), /आटा कितना चाहिए/);
+    assert.doesNotMatch(lastCustomer(state), /How much/);
+  });
+
+  await t.test("photo orders use Sarvam Vision and feed extracted text into extraction", async () => {
+    reset({ extractions: [fullOrder()] });
+    globalThis.__m2.visionQueue = [
+      { jobId: "job-1", status: "completed", text: "2 kg atta\n1 Parle-G" },
+    ];
+    let state = await send({
+      body: "",
+      media: [
+        { url: "https://api.twilio.com/photo", contentType: "image/jpeg" },
+        { url: "https://api.twilio.com/extra", contentType: "application/pdf" },
+      ],
+    });
+    assert.equal(state.orders.length, 1);
+    assert.equal(state.orders[0].status, "confirmed");
+    assert.equal(state.downloadCalls.length, 1);
+    assert.deepEqual(
+      {
+        contentType: state.downloadCalls[0].contentType,
+        filename: state.downloadCalls[0].filename,
+      },
+      { contentType: "image/jpeg", filename: "whatsapp-order-photo.jpg" },
+    );
+    assert.equal(state.visionCalls.length, 1);
+    assert.equal(state.visionCalls[0].method, "extractDocumentText");
+    assert.equal(state.visionCalls[0].input.fileName, "whatsapp-order-photo.jpg");
+    assert.equal(state.visionCalls[0].input.language, null);
+    assert.equal(state.extractionCalls.length, 1);
+    assert.match(state.extractionCalls[0].text, /2 kg atta/);
+    assert.match(state.extractionCalls[0].text, /Parle-G/);
+
+    // Vision failure gets a localised retry prompt and leaves orders untouched.
+    reset({ extractions: [] });
+    globalThis.__m2.visionError = new Error("vision failed");
+    state = await send({
+      body: "",
+      media: [{ url: "https://api.twilio.com/photo", contentType: "image/png" }],
+    });
+    assert.equal(state.orders.length, 0);
+    assert.equal(state.extractionCalls.length, 0);
+    assert.match(lastCustomer(state), /photo/i);
+    assert.match(lastCustomer(state), /text|voice/i);
+
+    // Non-image attachments still get the friendly unsupported-media reply.
+    reset({ extractions: [] });
+    state = await send({
+      body: "",
+      media: [{ url: "https://api.twilio.com/doc", contentType: "application/pdf" }],
+    });
+    assert.equal(state.downloadCalls.length, 0);
+    assert.match(lastCustomer(state), /photo/i);
+    assert.match(lastCustomer(state), /text, voice note/i);
+  });
+
+  await t.test("shopkeeper photo pricing uses Vision text", async () => {
+    reset({ extractions: [fullOrder()], pricing: [] });
+    let state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "confirmed");
+    globalThis.__m2.visionQueue = [
+      { jobId: "job-2", status: "completed", text: "Sab hai, total 170" },
+    ];
+    globalThis.__m2.pricingQueue.push(pricingResponse());
+    state = await send({
+      from: SHOPKEEPER,
+      body: "",
+      media: [{ url: "https://api.twilio.com/price", contentType: "image/jpeg" }],
+    });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(state.pricingCalls.length, 1);
+    assert.match(state.pricingCalls[0].text, /Sab hai, total 170/);
+    assert.equal(state.visionCalls.length, 1);
+  });
+
+  await t.test("unavailable item substitutions are stored and shown old → new on bill and speech", async () => {
+    reset({
+      extractions: [fullOrder()],
+      pricing: [substitutionPricingResponse()],
+    });
+    let state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    state = await send({
+      from: SHOPKEEPER,
+      body: "atta nahi hai, Britannia atta de sakte hain, total 50",
+    });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(state.orders[0].items[0].available, false);
+    assert.equal(state.orders[0].items[0].substitute, "Britannia atta");
+    assert.match(lastCustomer(state), /atta → Britannia atta/);
+    assert.match(lastCustomer(state), /Badlav/i);
+    assert.ok(state.ttsCalls.some((call) => /Britannia atta/.test(call.text)));
+
+    // Stored bill replay keeps the substitution.
+    const customersBeforeReplay = customerMessages(state).length;
+    state = await send({ body: "thanks" });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(customerMessages(state).length, customersBeforeReplay + 1);
+    assert.match(lastCustomer(state), /atta → Britannia atta/);
+
+    // Accepting the total accepts the substitution shown on the bill.
+    state = await send({ body: "haan" });
+    assert.equal(state.orders[0].status, "accepted");
+    assert.equal(state.orders[0].items[0].substitute, "Britannia atta");
   });
 });

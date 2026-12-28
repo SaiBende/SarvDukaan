@@ -27,7 +27,7 @@ const illustratedFeatures = [
     tag: "Udhaar, remembered",
     title: "A khata with a memory",
     description:
-      "Every credit and repayment is an entry with a running balance — and reminders can go out as a friendly voice note in the customer's language.",
+      "Every credit and repayment is an entry with a running balance, so the khata stays clear and the customer can check it any time. Voice reminders are a planned extension.",
     illustration: KhataIllustration,
   },
 ];
@@ -43,7 +43,7 @@ const compactFeatures = [
   {
     title: "Substitutes, not silence",
     description:
-      "Out of stock? The shopkeeper marks it unavailable and proposes a swap. The customer sees old → new and confirms again.",
+      "Out of stock? The shopkeeper marks it unavailable and proposes a replacement. The customer sees a clear old → new list on the bill and confirms the total again.",
     icon: SwapIcon,
     tint: "bg-forest-100 text-forest-700",
   },

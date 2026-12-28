@@ -19,6 +19,7 @@ import {
   findConfirmedOrdersForShop,
   findCustomerById,
   findLastReorderableOrder,
+  findLatestOrderForCustomer,
   findOrdersForShopCommands,
   getKhataBalance,
   markOrderDelivered,
@@ -58,13 +59,16 @@ import {
   buildOrderTooManyItemsReply,
   buildPaymentRecordedReply,
   buildPaymentSavedReply,
+  buildPhotoExtractionFailedReply,
   buildPricedBillReply,
+  buildPricedBillSpeech,
   buildPricingIssuesQuestions,
   buildPricingQuestionsReply,
   buildShopCommandNeedsAccepted,
   buildShopCommandNoMatching,
   buildShopDeliveredAck,
   buildShopkeeperMediaUnsupportedReply,
+  buildShopkeeperPhotoExtractionFailedReply,
   buildShopkeeperNewOrderMessage,
   buildShopkeeperOrderCancelledMessage,
   buildShopkeeperOrderRefNotFoundReply,
@@ -97,7 +101,6 @@ import {
   isOrderStatusIntent,
   isPureGreeting,
   replyLanguageFromStored,
-  sanitizeClarifyingQuestions,
   toStoredLanguage,
   type MissingCheckoutField,
   type ReplyLanguage,
@@ -130,21 +133,37 @@ import {
   mergeOrderPricing,
   resolveOrderPricing,
 } from "@/lib/orders/pricing";
-import type { OrderDraft, OrderItemDraft } from "@/lib/orders/schemas";
+import { localizeClarifyingQuestions } from "@/lib/orders/localize";
+import {
+  findImageMedia,
+  imageMediaFilename,
+  visionLanguageForReplyLanguage,
+} from "@/lib/orders/photo";
+import {
+  OrderTooManyItemsError,
+  type OrderDraft,
+  type OrderItemDraft,
+} from "@/lib/orders/schemas";
 import type { Order, PaymentMode } from "@/lib/orders/types";
 import {
   findVoiceMedia,
   normalizeVoiceTranscript,
   voiceMediaFilename,
 } from "@/lib/orders/voice";
+import { createVoiceReplyUrl } from "@/lib/orders/voice-reply";
 import { normalizeWhatsAppPhone } from "@/lib/phone";
 import {
   redactSensitiveText,
   safeSlice,
   sanitizeProfileName,
 } from "@/lib/privacy";
-import { extractOrderItems, extractOrderPricing } from "@/lib/sarvam/llm";
+import {
+  extractOrderItems,
+  extractOrderPricing,
+  type ExtractOrderOptions,
+} from "@/lib/sarvam/llm";
 import { transcribeAudio } from "@/lib/sarvam/stt";
+import { extractDocumentText } from "@/lib/sarvam/vision";
 import {
   downloadTwilioMedia,
   sendWhatsAppMessage,
@@ -176,12 +195,51 @@ interface VoiceTranscriptionResult {
   languageCode: string | null;
 }
 
-async function replyToCustomer(customer: CustomerRow, body: string): Promise<void> {
-  await sendWhatsAppMessage({ to: customer.phone, body });
+interface ReplyOptions {
+  /** Reply language used for the optional Bulbul voice note. */
+  language?: ReplyLanguage;
+  /** Attach a Bulbul OGG/Opus voice note; falls back to text on failure. */
+  voice?: boolean;
+  /** Concise text to speak instead of the full body. */
+  spokenText?: string;
 }
 
-async function replyToShopkeeper(shop: ShopRow, body: string): Promise<void> {
-  await sendWhatsAppMessage({ to: shop.phone, body });
+async function attachVoiceMedia(
+  body: string,
+  options: ReplyOptions,
+): Promise<string | undefined> {
+  if (!options.voice || !options.language) return undefined;
+  const url = await createVoiceReplyUrl({
+    text: options.spokenText ?? body,
+    language: options.language,
+  });
+  return url ?? undefined;
+}
+
+async function replyToCustomer(
+  customer: CustomerRow,
+  body: string,
+  options: ReplyOptions = {},
+): Promise<void> {
+  const mediaUrl = await attachVoiceMedia(body, options);
+  await sendWhatsAppMessage({
+    to: customer.phone,
+    body,
+    ...(mediaUrl ? { mediaUrl } : {}),
+  });
+}
+
+async function replyToShopkeeper(
+  shop: ShopRow,
+  body: string,
+  options: ReplyOptions = {},
+): Promise<void> {
+  const mediaUrl = await attachVoiceMedia(body, options);
+  await sendWhatsAppMessage({
+    to: shop.phone,
+    body,
+    ...(mediaUrl ? { mediaUrl } : {}),
+  });
 }
 
 function errorMessage(error: unknown): string {
@@ -191,6 +249,35 @@ function errorMessage(error: unknown): string {
 
 function shopReplyLanguage(shop: ShopRow): ReplyLanguage {
   return replyLanguageFromStored(shop.language);
+}
+
+/**
+ * Runs customer order extraction but turns the >25-item user limit into a
+ * friendly localised reply instead of letting it reach the generic error path.
+ * Returns null when the reply was already sent.
+ */
+async function extractCustomerOrder(
+  customer: CustomerRow,
+  language: ReplyLanguage,
+  text: string,
+  options?: ExtractOrderOptions,
+): Promise<OrderDraft | null> {
+  try {
+    return await extractOrderItems(text, options);
+  } catch (error) {
+    if (error instanceof OrderTooManyItemsError) {
+      console.info("[orders] extraction exceeded the order item limit", {
+        itemCount: error.itemCount,
+        maxItems: error.maxItems,
+      });
+      await replyToCustomer(
+        customer,
+        buildOrderTooManyItemsReply(MAX_ORDER_ITEMS, language),
+      );
+      return null;
+    }
+    throw error;
+  }
 }
 
 function customerDisplayName(
@@ -394,24 +481,21 @@ async function transcribeInboundVoice(
   }
 }
 
-async function replyToVoiceFallback(
+async function replyToSenderFallback(
   db: DbClient,
   message: InboundWhatsAppMessage,
   isShopkeeper: boolean,
-  kind: VoiceFallbackKind,
+  bodyFor: (language: ReplyLanguage, isShopkeeper: boolean) => string,
 ): Promise<void> {
   const senderPhone = normalizeWhatsAppPhone(message.from);
-  const bodyFor = (language: ReplyLanguage) =>
-    kind === "empty"
-      ? buildVoiceEmptyReply(language)
-      : buildVoiceTranscriptionFailedReply(language);
 
   if (isShopkeeper) {
     const shop = await ensureShop(db, {
       phone: senderPhone,
       name: serverEnv.shopName(),
     });
-    await replyToShopkeeper(shop, bodyFor(shopReplyLanguage(shop)));
+    const language = shopReplyLanguage(shop);
+    await replyToShopkeeper(shop, bodyFor(language, true));
     return;
   }
 
@@ -425,20 +509,90 @@ async function replyToVoiceFallback(
     name: message.profileName,
     language: null,
   });
+  const language = replyLanguageFromStored(customer.language);
 
-  await replyToCustomer(
-    customer,
-    bodyFor(replyLanguageFromStored(customer.language)),
+  await replyToCustomer(customer, bodyFor(language, false));
+}
+
+async function replyToVoiceFallback(
+  db: DbClient,
+  message: InboundWhatsAppMessage,
+  isShopkeeper: boolean,
+  kind: VoiceFallbackKind,
+): Promise<void> {
+  await replyToSenderFallback(db, message, isShopkeeper, (language) =>
+    kind === "empty"
+      ? buildVoiceEmptyReply(language)
+      : buildVoiceTranscriptionFailedReply(language),
   );
+}
+
+async function replyToPhotoFallback(
+  db: DbClient,
+  message: InboundWhatsAppMessage,
+  isShopkeeper: boolean,
+): Promise<void> {
+  await replyToSenderFallback(db, message, isShopkeeper, (language, shop) =>
+    shop
+      ? buildShopkeeperPhotoExtractionFailedReply(language)
+      : buildPhotoExtractionFailedReply(language),
+  );
+}
+
+async function extractInboundPhotoText(
+  message: InboundWhatsAppMessage,
+  image: InboundMedia,
+  languageHint: ReplyLanguage | null,
+): Promise<string | null> {
+  try {
+    const file = await downloadTwilioMedia(
+      image.url,
+      image.contentType,
+      imageMediaFilename(image.contentType),
+    );
+    const result = await extractDocumentText({
+      file,
+      language: languageHint
+        ? visionLanguageForReplyLanguage(languageHint)
+        : undefined,
+      outputFormat: "md",
+      contentType: "mixed",
+    });
+    const photoText = result.text
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .filter((line) => line.length > 0)
+      .join("\n")
+      .trim();
+
+    console.info("[orders] photo parsed", {
+      messageSid: message.messageSid,
+      contentType: image.contentType,
+      status: result.status,
+      textLength: photoText.length,
+    });
+
+    return photoText.length > 0
+      ? safeSlice(photoText, MAX_INBOUND_TEXT_LENGTH)
+      : null;
+  } catch (error) {
+    console.error("[orders] photo parsing failed", {
+      messageSid: message.messageSid,
+      contentType: image.contentType,
+      error: errorMessage(error),
+    });
+    return null;
+  }
 }
 
 /**
  * Entry point for one inbound WhatsApp message.
  *
  * Incoming audio/voice notes are transcribed with Saaras v4 (codemix, auto
- * language) and then follow the same text order or pricing pipelines below.
- * Empty or failed transcriptions get a short retry prompt without touching any
- * order state.
+ * language) and photo attachments are read with Sarvam Vision; both then
+ * follow the same text order or pricing pipelines below. Empty or failed
+ * transcriptions/photos get a short retry prompt without touching any order
+ * state.
  *
  * Customer flow:
  * - no open draft/priced order -> extract items + checkout details with
@@ -493,6 +647,7 @@ export async function processInboundWhatsAppMessage(
       const shopkeeperPhone = normalizeWhatsAppPhone(serverEnv.shopkeeperPhone());
       const isShopkeeper = senderPhone === shopkeeperPhone;
       const audio = findVoiceMedia(message.media);
+      const image = audio ? null : findImageMedia(message.media);
       let text = safeSlice(message.body.trim(), MAX_INBOUND_TEXT_LENGTH);
       let detected = detectReplyLanguage(text);
 
@@ -512,9 +667,24 @@ export async function processInboundWhatsAppMessage(
         }
         detected = detectSpokenReplyLanguage(text, transcription.languageCode);
         language = detected ?? language;
+      } else if (image) {
+        const caption = text;
+        const photoText = await extractInboundPhotoText(message, image, detected);
+        if (!photoText) {
+          await replyToPhotoFallback(db, message, isShopkeeper);
+          return;
+        }
+        const combined = [caption, photoText].filter(Boolean).join("\n").trim();
+        if (!combined) {
+          await replyToPhotoFallback(db, message, isShopkeeper);
+          return;
+        }
+        text = safeSlice(combined, MAX_INBOUND_TEXT_LENGTH);
+        detected = detected ?? detectReplyLanguage(photoText);
+        language = detected ?? language;
       }
 
-      const hasUnsupportedMedia = message.media.length > 0 && !audio;
+      const hasUnsupportedMedia = message.media.length > 0 && !audio && !image;
 
       if (isShopkeeper) {
         const shop = await ensureShop(db, {
@@ -852,6 +1022,7 @@ async function priceConfirmedOrder(
       unit: item.unit,
       available: item.available,
       unitPrice: item.unitPrice,
+      substitute: item.substitute,
     })),
     previousTotal: order.total,
     previousPricingDraft: order.pricingDraft,
@@ -861,9 +1032,13 @@ async function priceConfirmedOrder(
   const resolution = resolveOrderPricing(merged, order.items);
 
   if (!resolution.ok) {
+    const localizedUnclear = await localizeClarifyingQuestions(
+      resolution.unclear,
+      language,
+    );
     const questions = buildPricingIssuesQuestions(
       resolution.issues,
-      resolution.unclear,
+      localizedUnclear,
       language,
     );
 
@@ -892,6 +1067,7 @@ async function priceConfirmedOrder(
       available: item.available,
       unitPrice: item.unitPrice,
       note: item.note,
+      substitute: item.substitute,
     })),
     deliveryCharge: resolution.pricing.deliveryCharge,
     total: resolution.pricing.total,
@@ -901,8 +1077,17 @@ async function priceConfirmedOrder(
     orderId: priced.id,
     total: priced.total,
     deliveryCharge: priced.deliveryCharge,
+    substitutionCount: resolution.pricing.items.filter((item) => item.substitute)
+      .length,
   });
 
+  const customerLanguage = replyLanguageFromStored(customer.language);
+  const substitutions = resolution.pricing.items
+    .filter((item) => !item.available && item.substitute)
+    .map((item) => ({
+      oldName: item.name,
+      newName: item.substitute ?? "",
+    }));
   const bill = buildPricedBillReply({
     items: resolution.pricing.items,
     deliveryCharge: resolution.pricing.deliveryCharge,
@@ -911,11 +1096,22 @@ async function priceConfirmedOrder(
     deliveryAddress: order.deliveryAddress,
     deliveryTime: order.deliveryTime,
     orderRef: ref,
-    language: replyLanguageFromStored(customer.language),
+    language: customerLanguage,
   });
 
   try {
-    await sendWhatsAppMessage({ to: customer.phone, body: bill });
+    await replyToCustomer(customer, bill, {
+      language: customerLanguage,
+      voice: true,
+      spokenText: buildPricedBillSpeech({
+        total: resolution.pricing.total,
+        deliveryCharge: resolution.pricing.deliveryCharge,
+        itemCount: resolution.pricing.items.length,
+        paymentMode: order.paymentMode,
+        substitutions,
+        language: customerLanguage,
+      }),
+    });
   } catch (error) {
     // The customer did not receive the bill. Reopen the order so the
     // shopkeeper's next pricing reply can try again.
@@ -1190,9 +1386,15 @@ async function handleCustomerMessage(
       activeConfirmed.status === "confirmed" &&
       !isExplicitNewOrderIntent(text)
     ) {
-      const extracted = await extractOrderItems(text, {
-        previousCheckout: checkoutFromOrder(activeConfirmed),
-      });
+      const extracted = await extractCustomerOrder(
+        customer,
+        language,
+        text,
+        {
+          previousCheckout: checkoutFromOrder(activeConfirmed),
+        },
+      );
+      if (!extracted) return;
       const hasItems = extracted.items.length > 0;
       const hasCheckoutIntent =
         hasExplicitCheckout(extracted, text) ||
@@ -1228,9 +1430,15 @@ async function handleCustomerMessage(
     }
 
     if (isCheckoutChangeIntent(text) || mentionsCardPayment(text)) {
-      const extracted = await extractOrderItems(text, {
-        previousCheckout: checkoutFromOrder(activeConfirmed),
-      });
+      const extracted = await extractCustomerOrder(
+        customer,
+        language,
+        text,
+        {
+          previousCheckout: checkoutFromOrder(activeConfirmed),
+        },
+      );
+      if (!extracted) return;
       if (extracted.items.length > 0) {
         await startDraftFromExtraction(db, ctx, extracted, text);
         return;
@@ -1247,7 +1455,8 @@ async function handleCustomerMessage(
 
     // Repeat orders are allowed even while an earlier order is awaiting the
     // shopkeeper or out for delivery. A non-order message gets a status reply.
-    const extracted = await extractOrderItems(text);
+    const extracted = await extractCustomerOrder(customer, language, text);
+    if (!extracted) return;
     if (extracted.items.length === 0) {
       await replyToCustomer(customer, activeOrderStatusReply(activeConfirmed, language));
       return;
@@ -1260,6 +1469,25 @@ async function handleCustomerMessage(
     await replyToCustomer(
       customer,
       buildItemsReply({ items: [], questions: [], language }),
+    );
+    return;
+  }
+
+  // No active order: answer "status" questions from the latest order in any
+  // state (for example a delivered order) without calling the model.
+  if (isOrderStatusIntent(text)) {
+    const latestOrder = await findLatestOrderForCustomer(db, customer.id);
+    if (!latestOrder) {
+      await replyToCustomer(customer, buildNoPreviousOrderReply(language));
+      return;
+    }
+    await replyToCustomer(
+      customer,
+      buildOrderStatusReply({
+        order: latestOrder,
+        orderRef: makeOrderRef(latestOrder.id),
+        language,
+      }),
     );
     return;
   }
@@ -1299,8 +1527,11 @@ function itemFallbackQuestions(
  * language) when it returned any; otherwise fills in localised questions for
  * item guards and items still missing a quantity or unit.
  */
-function resolveQuestions(draft: OrderDraft, language: ReplyLanguage): string[] {
-  const unclear = sanitizeClarifyingQuestions(draft.unclear, language);
+async function resolveQuestions(
+  draft: OrderDraft,
+  language: ReplyLanguage,
+): Promise<string[]> {
+  const unclear = await localizeClarifyingQuestions(draft.unclear, language);
   const guardQuestions = buildItemGuardQuestions(
     findItemIssues(draft.items),
     language,
@@ -1388,7 +1619,7 @@ async function startDraftFromExtraction(
     language,
   );
   const questions = mergeQuestions(
-    resolveQuestions(extracted, language),
+    await resolveQuestions(extracted, language),
     resolved.questions,
   );
   const checkout = resolved.checkout;
@@ -1421,10 +1652,13 @@ async function createDraftFromText(
   const { customer, language } = ctx;
   const saved = savedCustomerCheckout(customer);
   const hasSaved = saved.deliveryAddress !== null || saved.paymentMode !== null;
-  const extracted = await extractOrderItems(
+  const extracted = await extractCustomerOrder(
+    customer,
+    language,
     text,
     hasSaved ? { previousCheckout: saved } : undefined,
   );
+  if (!extracted) return;
 
   if (extracted.items.length === 0) {
     if (hasExplicitCheckout(extracted, text)) {
@@ -1450,14 +1684,14 @@ async function createDraftFromText(
           ? blocks.join("\n\n")
           : buildItemsReply({
               items: [],
-              questions: resolveQuestions(extracted, language),
+              questions: await resolveQuestions(extracted, language),
               language,
             });
       await replyToCustomer(customer, reply);
       return;
     }
 
-    const questions = resolveQuestions(extracted, language);
+    const questions = await resolveQuestions(extracted, language);
     await replyToCustomer(
       customer,
       buildItemsReply({ items: [], questions, language }),
@@ -1501,6 +1735,18 @@ async function handleDraftReply(
     return;
   }
 
+  if (isOrderStatusIntent(text)) {
+    await replyToCustomer(
+      customer,
+      buildOrderStatusReply({
+        order: draft,
+        orderRef: makeOrderRef(draft.id),
+        language,
+      }),
+    );
+    return;
+  }
+
   if (!text) {
     await replyWithDraftStatus(
       customer,
@@ -1523,7 +1769,7 @@ async function handleDraftReply(
     return;
   }
 
-  const extracted = await extractOrderItems(text, {
+  const extracted = await extractCustomerOrder(customer, language, text, {
     previousItems: draft.items.map(({ name, quantity, unit, note }) => ({
       name,
       quantity,
@@ -1537,6 +1783,7 @@ async function handleDraftReply(
       deliveryTime: currentCheckout.deliveryTime,
     },
   });
+  if (!extracted) return;
 
   const hasNewCheckout = hasExplicitCheckout(extracted, text);
   const resolved = resolveCheckout(
@@ -1589,7 +1836,7 @@ async function handleDraftReply(
       baseQuestions.push(timeQuestion);
     }
   } else {
-    baseQuestions = resolveQuestions(extracted, language);
+    baseQuestions = await resolveQuestions(extracted, language);
   }
 
   const questions = mergeQuestions(baseQuestions, resolved.questions);
@@ -1640,20 +1887,23 @@ async function confirmDraftAndNotify(
     orderRef: ref,
   });
 
+  const shopLanguage = shopReplyLanguage(shop);
+  const shopkeeperMessage = buildShopkeeperNewOrderMessage({
+    customerName: customerDisplayName(customer, message),
+    customerPhone: customer.phone,
+    items: confirmed.items,
+    deliveryAddress,
+    paymentMode,
+    deliveryTime,
+    orderRef: ref,
+    language: shopLanguage,
+  });
+
   let shopkeeperNotified = true;
   try {
-    await sendWhatsAppMessage({
-      to: shop.phone,
-      body: buildShopkeeperNewOrderMessage({
-        customerName: customerDisplayName(customer, message),
-        customerPhone: customer.phone,
-        items: confirmed.items,
-        deliveryAddress,
-        paymentMode,
-        deliveryTime,
-        orderRef: ref,
-        language: shopReplyLanguage(shop),
-      }),
+    await replyToShopkeeper(shop, shopkeeperMessage, {
+      language: shopLanguage,
+      voice: true,
     });
   } catch (error) {
     shopkeeperNotified = false;
@@ -1677,6 +1927,7 @@ async function confirmDraftAndNotify(
       shopkeeperNotified,
       language,
     }),
+    { language, voice: true },
   );
 }
 
@@ -1951,9 +2202,10 @@ async function handlePricedReply(
 
   // Any other reply might be a checkout change (address / payment / time);
   // extract it against the current order details before falling back to the bill.
-  const extracted = await extractOrderItems(text, {
+  const extracted = await extractCustomerOrder(customer, language, text, {
     previousCheckout: checkoutFromOrder(order),
   });
+  if (!extracted) return;
   await applyCheckoutEditToActiveOrder(db, ctx, order, extracted, text);
 }
 

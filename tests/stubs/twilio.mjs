@@ -3,7 +3,11 @@ export async function sendWhatsAppMessage(input) {
   if (s.failSendTo && s.failSendTo === input.to) {
     throw new Error(`simulated send failure to ${input.to}`);
   }
-  s.sent.push({ to: input.to, body: input.body });
+  s.sent.push({
+    to: input.to,
+    body: input.body,
+    ...(input.mediaUrl ? { mediaUrl: input.mediaUrl } : {}),
+  });
   return { sid: `SM${s.sent.length}` };
 }
 

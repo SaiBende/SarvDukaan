@@ -5,6 +5,7 @@ import { withTimeout } from "@/lib/async";
 import {
   MAX_INBOUND_TEXT_LENGTH,
   MAX_LLM_CALL_MS,
+  MAX_EXTRACTED_ORDER_ITEMS,
   MAX_ORDER_ADDRESS_LENGTH,
   MAX_ORDER_DELIVERY_TIME_LENGTH,
   MAX_ORDER_ITEM_NAME_LENGTH,
@@ -18,6 +19,7 @@ import {
 import {
   OrderDraftFormatError,
   OrderPricingFormatError,
+  OrderTooManyItemsError,
   parseOrderDraftJson,
   parseOrderPricingJson,
   type OrderDraft,
@@ -50,7 +52,7 @@ const ORDER_DRAFT_JSON_SCHEMA = {
   properties: {
     items: {
       type: "array",
-      maxItems: MAX_ORDER_ITEMS,
+      maxItems: MAX_EXTRACTED_ORDER_ITEMS,
       items: {
         type: "object",
         additionalProperties: false,
@@ -118,6 +120,7 @@ export const ORDER_EXTRACTION_INSTRUCTIONS = `You extract kirana (grocery) order
   - deliveryTime: requested delivery timing, short (e.g. "within 30 minutes", "by 7 pm", "tomorrow morning"). Leave null for ASAP/"jaldi" and for phrases that are not a delivery time.
 - Do not treat address, payment or delivery-time phrases as order items.
 - If the message contains no order items (greeting, thanks, unrelated chat), return an empty items list and an empty unclear list, but still fill checkout details if clearly stated.
+- A message may list more than 25 items: still return every item you find (up to 50) so the app can show the 25-item limit message instead of silently dropping items.
 - Never invent a price or add items the customer did not ask for.
 Return only JSON that matches the provided schema.`;
 
@@ -264,6 +267,9 @@ export async function extractOrderItems(
     } catch (error) {
       // Only parsing/validation of malformed model output reaches this catch
       // block; the API call above is outside the try so API errors propagate.
+      // Too many items is a valid extraction with a user-facing limit, so it
+      // must not be retried as if the JSON were malformed.
+      if (error instanceof OrderTooManyItemsError) throw error;
       lastFormatError = error;
       console.warn("[sarvam-llm] invalid order extraction output", {
         attempt,
@@ -288,7 +294,7 @@ const ORDER_PRICING_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["position", "available", "unitPrice", "note"],
+        required: ["position", "available", "unitPrice", "note", "substitute"],
         properties: {
           position: {
             type: "integer",
@@ -309,7 +315,13 @@ const ORDER_PRICING_JSON_SCHEMA = {
           note: {
             type: ["string", "null"],
             maxLength: MAX_ORDER_NOTE_LENGTH,
-            description: "Optional qualifier such as out of stock or substitute",
+            description: "Optional qualifier such as the out-of-stock reason",
+          },
+          substitute: {
+            type: ["string", "null"],
+            maxLength: MAX_ORDER_NOTE_LENGTH,
+            description:
+              "Replacement item the shopkeeper proposed for an unavailable item, or null when none was mentioned",
           },
         },
       },
@@ -341,7 +353,8 @@ const ORDER_PRICING_INSTRUCTIONS = `You extract the shopkeeper's pricing reply f
 - Return exactly one entry in "items" for every order item position listed. Use the exact 0-based position; never renumber, add or remove positions.
 - available: true when the shopkeeper says or clearly implies the item is available (a price or "sab hai" implies true); false when out of stock, unavailable or to be removed; null only when it is still unclear and no earlier value is known.
 - unitPrice: price in rupees for ONE ordered unit (per kg, g, litre, ml, packet, piece, dozen). If the shopkeeper gives a line amount for the whole requested quantity, convert it to a per-unit price when unambiguous. Example: order is 2 kg atta and shopkeeper says "atta 90" -> unitPrice 45. Example: order is 1 packet Parle-G and shopkeeper says "Parle-G 30" -> unitPrice 30. Example: shopkeeper says "atta 45/kg" -> unitPrice 45. If the conversion is unclear, set unitPrice null.
-- note: short qualifier from the shopkeeper such as "out of stock" or "substitute: Britannia", or null.
+- note: short qualifier from the shopkeeper such as "out of stock" or "packet is damaged", or null. Put a replacement item in "substitute", not in "note".
+- substitute: when the shopkeeper says an item is out of stock and offers or mentions a replacement (for example "atta nahi hai, Britannia atta de sakte hain"), set available false, set substitute to the replacement item's short name or description, and keep unitPrice null. Otherwise null. Never invent a substitute the shopkeeper did not mention.
 - deliveryCharge: delivery charge in rupees if stated or already known, else null.
 - total: final payable total in rupees stated by the shopkeeper (including delivery), else null. NEVER compute or invent the total from item prices; leave it null unless the shopkeeper stated it.
 - unclear: short questions in the same language/script as the shopkeeper's message only when availability or the final total is missing/contradictory. Do not ask for per-item prices when the final total is clear. If the message is unrelated to pricing, keep known values and ask for availability and the final total.
@@ -359,6 +372,7 @@ export interface PricingItemContext {
   unit: string | null;
   available: boolean | null;
   unitPrice: number | null;
+  substitute?: string | null;
 }
 
 export interface ExtractOrderPricingOptions {
@@ -380,8 +394,9 @@ function describePricingItem(item: PricingItemContext): string {
     item.unitPrice === null
       ? "not set"
       : `₹${item.unitPrice}${item.unit ? `/${item.unit}` : ""}`;
+  const substitute = item.substitute ? ` | current substitute: ${item.substitute}` : "";
 
-  return `- position ${item.position}: ${quantity} ${item.name} | current availability: ${availability} | current unit price: ${price}`;
+  return `- position ${item.position}: ${quantity} ${item.name} | current availability: ${availability} | current unit price: ${price}${substitute}`;
 }
 
 function buildPricingSystemPrompt(options: ExtractOrderPricingOptions): string {

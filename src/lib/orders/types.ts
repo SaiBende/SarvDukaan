@@ -37,6 +37,8 @@ export interface OrderItem {
   unitPrice: number | null;
   available: boolean | null;
   note: string | null;
+  /** Replacement item proposed by the shopkeeper when this item is unavailable. */
+  substitute: string | null;
 }
 
 export interface Order {

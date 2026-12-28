@@ -4,7 +4,7 @@
 
 A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon) (Dec 25–30, 2026). Track: Open Initiative.
 
-> **Status:** in development. Milestone 1 (WhatsApp text ordering), Milestone 2 (shopkeeper pricing and total confirmation) and Milestone 3 (customer and shopkeeper voice-note orders with Saaras v4) are implemented in the codebase, along with checkout details (delivery address, payment preference and delivery time), one-message repeat/reorder, add-to-confirmed-order handling, shopkeeper delivery/payment recording, udhaar approval with khata balance, and reliability/privacy guards (expiry, per-phone locking, rate limiting, order references, length limits, timeouts and webhook PII minimisation). Live WhatsApp end-to-end verification and the remaining voice/photo flows are still in progress. Features below are the plan until they are ticked in the roadmap.
+> **Status:** Milestones 1–4 are implemented in the codebase: WhatsApp text, voice-note and photo-list orders; shopkeeper pricing and total confirmation; Bulbul v4 Flash voice replies with read-aloud totals; Mayura translation/transliteration; Sarvam Vision photo reading; substitutions shown old → new; checkout details (delivery address, payment preference and delivery time), one-message repeat/reorder, add-to-confirmed-order handling, shopkeeper delivery/payment recording, udhaar approval with khata balance; reliability/privacy guards; and a runnable evaluation runner with metrics. Checked-in pure and mocked-service tests cover these flows. Migrations `0001`–`0005` are applied; apply `0006_m4_media_and_substitutions.sql` (substitutions column and private voice-reply storage bucket) before using those M4 storage features live.
 
 ## Problem statement
 
@@ -46,15 +46,15 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 - **Short checkout, full transparency.** One or two WhatsApp messages capture the items, delivery address, payment preference and delivery time; the bot asks for everything missing in a single reply and confirms the order as soon as it is complete. The customer still confirms the itemised full total from the shopkeeper before packing. The shopkeeper sets the shop's own prices and delivery charge; no surprise platform fees or minimum-order rules are added. Substitutions are shown as a clear old → new list; nothing is silently assumed.
 - **Built for real kirana operations.** Loose quantities, items running out, substitutions and udhaar are part of the flow, not afterthoughts.
 - **Keeps neighbourhood orders local.** Customers order from their familiar kirana shop on its own WhatsApp number instead of being pushed onto a dark-store catalogue.
-- **Udhaar with a memory.** Every credit and repayment is an entry, so the khata shows a running balance — and reminders can go out as a friendly voice note in the customer's language.
+- **Udhaar with a memory.** Every credit and repayment is an entry, so the khata shows a running balance. Friendly voice reminders for pending udhaar are a planned extension.
 
 ## How it works
 
-1. The customer sends an order by text or voice note, for example: "Bhaiya, 2 kilo atta, ek Parle-G aur ek litre tel. Ghar 12 MG Road, Pune — COD, 7 baje tak."
-2. SarvDukaan extracts the items, delivery address, payment preference (COD/cash, UPI/pay now or udhaar/pay later) and delivery time (ASAP if not stated). Anything unclear or missing is asked in one combined reply, for example "2 atta — kaunsa unit? + delivery address + payment?".
-3. As soon as the items and required checkout details are complete, the order is confirmed and sent to the shopkeeper automatically — a typical order takes 1–2 customer messages. The customer's address and payment preference are saved for next time.
-4. The shopkeeper gets the items, delivery address, payment preference and delivery time, and replies by text or voice note with availability, prices and the total, including any delivery charge.
-5. The customer sees an itemised bill (with payment and delivery details), then confirms the total, rejects it (so the shopkeeper can re-enter it) or cancels.
+1. The customer sends an order by text, voice note or a photo of a handwritten list, for example: "Bhaiya, 2 kilo atta, ek Parle-G aur ek litre tel. Ghar 12 MG Road, Pune — COD, 7 baje tak."
+2. SarvDukaan extracts the items, delivery address, payment preference (COD/cash, UPI/pay now or udhaar/pay later) and delivery time (ASAP if not stated). Voice notes are transcribed with Saaras v4 and photo lists are read with Sarvam Vision before the same extraction step. Anything unclear or missing is asked in one combined reply, for example "2 atta — kaunsa unit? + delivery address + payment?".
+3. As soon as the items and required checkout details are complete, the order is confirmed and sent to the shopkeeper automatically — a typical order takes 1–2 customer messages. The customer's address and payment preference are saved for next time. The shopkeeper also gets a Bulbul voice-note summary of the new order in their language.
+4. The shopkeeper gets the items, delivery address, payment preference and delivery time, and replies by text, voice note or photo with availability, prices and the total, including any delivery charge.
+5. The customer sees an itemised bill (with payment and delivery details), hears the total read aloud as an OGG/Opus voice note, then confirms the total, rejects it (so the shopkeeper can re-enter it) or cancels. If an item is unavailable and the shopkeeper proposed a replacement, the bill shows a clear old → new substitution list that the customer confirms with the total.
 6. The shopkeeper marks the order delivered and records the payment (`delivered #REF`, `paid #REF`). For udhaar orders, the shopkeeper approves or rejects the credit before delivery (`approve #REF` / `reject #REF`); approved udhaar is added to the customer's khata and a later repayment clears the balance. A customer can ask for their khata balance, add more items while a confirmed order has not been priced yet, or place another order at any time, even while an earlier order is awaiting the shopkeeper or out for delivery.
 
 ## Handling real-world cases
@@ -76,7 +76,7 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 | Customer abandons a draft | Drafts expire after 60 minutes, so the next message starts a fresh order instead of reviving stale items |
 | Order sits unanswered | Confirmed or priced orders expire after 24 hours; the shopkeeper is never asked to price an old order |
 | Several orders wait for the shopkeeper | Each order gets a short `#REF`; without a ref the oldest order is priced first (FIFO), and a shopkeeper reply can target `#REF` |
-| Item is out of stock | The shopkeeper marks it unavailable and excludes it from the total; the customer sees the revised bill before accepting (substitution flow planned) |
+| Item is out of stock | The shopkeeper marks it unavailable and excludes it from the total; if they propose a substitute, the revised bill shows a clear old → new list and the customer confirms the full total (including substitutions) before accepting |
 | Customer changes their mind | The customer can cancel or edit a draft, cancel after seeing the bill, or query status, edit address/payment/time and cancel an order even after it was auto-confirmed; a priced bill can also be updated with new delivery details |
 | Total looks wrong | The customer rejects the total and the shopkeeper re-enters it |
 | Shopkeeper notification fails | The customer is told the order is saved but the shopkeeper notification did not go through, instead of being falsely told it was sent |
@@ -84,8 +84,10 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 | Customer wants udhaar | The udhaar order waits for the shopkeeper's approval; approved udhaar adds an entry to the khata, rejected udhaar asks the customer to choose COD or UPI, and `delivered`/`paid` commands record completion and repayment |
 | Customer asks for khata balance | A message like "mera khata kitna hai" gets the running balance (udhaar minus repayments), even while a draft is open, without calling the model |
 | Shopkeeper sends a long reply | Long outbound messages are split into ordered WhatsApp-sized chunks; inbound text, media and model calls have hard caps and timeouts |
-| Customer sends a photo | Sarvam Vision extracts the list; the customer confirms it like any other order |
+| Customer sends a photo | Sarvam Vision reads the list in reading order and feeds the text into the same extraction step; a clear caption (for example address and payment) is combined with the list. Mixed attachments use the first image; unreadable photos get a localised retry prompt |
 | Customer or shopkeeper sends a voice note | Saaras v4 transcribes it in codemix mode with automatic language detection, then it follows the same order or pricing flow |
+| Customer wants to hear the reply or total | Order confirmations, shopkeeper new-order messages and bills include a Bulbul v4 Flash OGG/Opus voice note in the recipient's language; bills read the total and any substitutions aloud, and TTS/storage failures fall back to text |
+| More than 25 items are sent | Extraction returns up to 50 items so the bot can reply with a friendly localised 25-item limit message instead of a generic technical error |
 | Voice note is empty, unclear or too long to transcribe | The sender gets a short retry prompt in their language and their order is left unchanged |
 | Speech or extraction is unsure | The bot re-asks or hands the order to the shopkeeper — it never silently guesses |
 | Shopkeeper replies by voice | Saaras transcribes it; 105B extracts availability, total and delivery charge for the customer to confirm |
@@ -100,9 +102,9 @@ SarvDukaan is built around Sarvam's Indic speech and language stack. The core or
 |---|---|---|
 | Voice note in | **Saaras v4** (`saaras:v4`) | Transcribes with auto language detection (`language_code: "unknown"`). Twilio voice notes arrive as OGG/Opus and go straight to Saaras with no transcoding. Uses **codemix** mode for Hinglish and Marathi-English orders. |
 | Understand and decide | **Sarvam 105B** (`sarvam-105b-conversations`) | Runs the order as a conversation: tool calls for the order state machine (`add_item`, `ask_clarify`, `set_qty`, `propose_substitute`, `confirm_total`, `record_udhaar`), resolves Indian units ("dedh kilo", "paav", "ek dozen", "do packet") and checks the arithmetic between item prices and total. |
-| Language switching | **Mayura** (translate, transliterate, language detect) | Converts the order into the shopkeeper's language, transliterates Roman Hinglish ↔ Devanagari and localises reply templates. Item names and numbers stay in structured fields and are never translated. |
-| Photo of a list | **Sarvam Vision** | Reads handwritten lists and mixed-script notes into structured items. Stretch: read an MRP label or bill photo for a price sanity check. |
-| Voice out | **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks the order summary to the shopkeeper in their language, reads the total aloud before confirmation and sends udhaar reminders. Voice-note replies are converted to OGG/Opus so WhatsApp shows a real voice bubble. |
+| Language switching | **Mayura** (translate, transliterate, language detect) | Translates model-generated clarifying questions into the customer's language and script when they arrive in another language, and transliterates Roman Hinglish replies to Devanagari before speech. Reply templates are localised in four languages; item names and numbers stay in structured fields and are never translated. |
+| Photo of a list | **Sarvam Vision** | Reads handwritten lists and mixed-script notes from WhatsApp photos (and shopkeeper price-note photos) into text blocks that feed the normal order and pricing extraction. Stretch: read an MRP label or bill photo for a price sanity check. |
+| Voice out | **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks order confirmations, new-order summaries to the shopkeeper and read-aloud bills (including totals and substitutions) in the recipient's language. OGG/Opus at 24 kHz so WhatsApp shows a real voice bubble; voice-note files are served through short-lived signed URLs from private Supabase Storage. |
 | Call fallback (stretch) | **Sarvam Voice Agents (Samvaad)** | If the shopkeeper does not reply on WhatsApp within ~10 minutes, an AI voice agent calls in Hindi/Marathi, reads the order and captures availability/total by speech. |
 
 ### Implementation guidelines
@@ -178,11 +180,14 @@ sequenceDiagram
 - Deterministic item guards catch extraction mistakes before confirmation: vague item names and implausible quantities become localised clarifying questions, and model-generated clarifying questions in another language or script are replaced with a question in the customer's language. Replies and model fields are length-capped, inbound text is capped at 2000 characters, and oversized webhook bodies are rejected before processing.
 - Cost and abuse guards: more than 15 inbound messages per minute from one phone are skipped before any model call, and pure greetings/thanks are answered from local templates without calling Sarvam. Model, speech-to-text and media-download calls are time-boxed; media downloads are size-capped; outbound messages are split into ordered chunks within WhatsApp/Twilio length limits.
 - Outbound notifications are truthful: if sending the new-order message to the shopkeeper fails, the customer confirmation still succeeds but says the notification could not be delivered and that the order is saved, rather than claiming it was sent.
-- Inbound voice notes from both customers and shopkeepers are detected by their `audio/*` media type, downloaded from Twilio with Basic auth, and transcribed with Saaras v4 (`mode: "codemix"`, automatic language detection). The transcript then enters the same order, pricing and language-preference flows as typed text. Empty, failed, timed-out or over-30-second transcriptions get a short localised retry prompt without changing any order state; photos and other non-audio attachments still receive a friendly unsupported reply.
+- Inbound voice notes from both customers and shopkeepers are detected by their `audio/*` media type, downloaded from Twilio with Basic auth, and transcribed with Saaras v4 (`mode: "codemix"`, automatic language detection). The transcript then enters the same order, pricing and language-preference flows as typed text. Empty, failed, timed-out or over-30-second transcriptions get a short localised retry prompt without changing any order state.
+- Photo attachments (`image/*`, excluding SVG) from customers or shopkeepers are downloaded in memory, parsed with Sarvam Vision (`extractDocumentText`, 30-second budget, blocks in reading order) and the extracted text is combined with any caption and passed into the same customer extraction or shopkeeper pricing flow. Vision failures and empty results get localised retry prompts without touching order state. Messages with only other media types (for example PDFs or video) get the friendly unsupported-media reply; when a message mixes an image with other files, the first image is processed.
 - For pricing, the shopkeeper must state the final total; the model never computes or invents it. Item prices are per ordered unit, unavailable items are shown on the bill and excluded from the item subtotal, and an unstated delivery charge is derived deterministically from `total − item subtotal` so the full breakdown is always shown. If the stated prices and total do not add up, the bill is held and the shopkeeper is asked to correct the total. A partial pricing reply (for example, prices now and total later) is saved in `orders.pricing_draft` until the order is complete.
-- Item extraction and pricing parsing use strict JSON schemas and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried).
-- Mayura translates only outbound message text; the canonical order stays in structured JSON, so translation can never change item names or numbers.
-- Bulbul replies are converted to OGG/Opus before sending so WhatsApp shows a native voice-note bubble; voice notes longer than 30 seconds use the batch STT endpoint.
+- Substitutions are explicit structured pricing data (`substitute`) rather than free text in `note`: when the shopkeeper marks an item unavailable and mentions a replacement, the replacement is merged/carried forward per position, stored in `order_items.substitute` (migration 0006), shown on the bill as an old → new list with a confirm-or-reject note, and read aloud in the bill speech. Availability flips clear stale substitutes and notes; nothing is assumed for unavailable items.
+- Item extraction and pricing parsing use strict JSON schemas and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried). More than 25 extracted items raise a dedicated `OrderTooManyItemsError` that is never retried, and every customer extraction path replies with the friendly localised 25-item limit message.
+- Mayura translates model-generated clarifying questions (customer and shopkeeper) into the recipient's language/script when they do not already match it, falling back to a localised generic question if translation fails. For voice replies, Mayura transliterates Roman Hinglish text to Devanagari before TTS so it is pronounced naturally. The canonical order stays in structured JSON, so translation can never change item names or numbers.
+- Voice replies use Bulbul v4 Flash (`bulbul:v4-flash`) with per-language profiles, output OGG/Opus at 24 kHz and are hosted in the private `sarvdukaan-media` Supabase Storage bucket via one-hour signed URLs (`SUPABASE_MEDIA_BUCKET` overrides the bucket). Packaged reply messages attach the voice note to the text reply; any TTS, transliteration or storage failure logs a sanitized warning and sends the text reply without media. Set `VOICE_REPLIES_ENABLED=false` to keep replies text-only. Voice reply speech is capped at 1,200 characters (Bulbul accepts up to 2,500); inbound STT still uses the synchronous Saaras limit.
+- A customer `status` question with no active order now looks up the customer's latest order in any status (for example a delivered order) and answers locally without calling the model; a draft also answers `status` locally.
 - Sarvam API errors are retried with exponential backoff on 429/5xx only; 4xx errors (invalid request, auth, exhausted credits) are surfaced immediately instead of being retried.
 
 ## Data model
@@ -192,7 +197,7 @@ sequenceDiagram
 | shops | id, name, phone, language, delivery_charge |
 | customers | id, shop_id, phone, name, language, address, preferred_payment_mode, created_at |
 | orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, delivery_address, delivery_time, pending_questions, pricing_draft, delivered_at, payment_status, payment_recorded_at, udhaar_status, created_at, updated_at |
-| order_items | id, order_id, name, quantity, unit, unit_price, available, note, position |
+| order_items | id, order_id, name, quantity, unit, unit_price, available, note, substitute, position |
 | khata_entries | id, customer_id, order_id, amount, type, note, created_at — unique order-linked `udhaar` and `payment` entries make retries idempotent |
 | webhook_events | id, message_sid (unique), from_phone, payload (allowlisted Twilio metadata only), processed_at |
 | conversation_locks | phone (primary key), locked_until, updated_at — short-lived per-phone processing lease |
@@ -206,7 +211,7 @@ Order status: `draft → confirmed → priced → accepted → delivered` (or `c
 - `delivered`: order handed over; `delivered_at` records when it was marked delivered and `payment_status` (`pending`, `paid` or `udhaar`) records the payment outcome.
 - `cancelled` / `expired`: dropped by the customer, the shopkeeper or a timeout.
 
-`orders.pending_questions` stores the clarifying questions the bot is still waiting on for item details and unresolved checkout clarifications, and `order_items.position` keeps the customer's item order. `orders.delivery_address`, `orders.payment_mode` and `orders.delivery_time` record how the customer wants that order delivered (delivery time defaults to ASAP when not stated). `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. `orders.udhaar_status` (`pending`, `approved` or `rejected`, only for `payment_mode = 'udhaar'`) tracks credit approval before delivery, and `payment_recorded_at` records when payment or khata settlement was recorded. `customers.address` and `customers.preferred_payment_mode` save the latest address and payment preference for repeat orders; they are updated only on confirmation or an address/payment-only first message. `customers.language` and `shops.language` default to `hi-Latn-IN`, with `hi-IN` kept for Devanagari Hindi. Short order references are derived from the order id, not stored separately. `conversation_locks` holds per-phone leases with RLS enabled and execute-only RPC access for the server role. Voice notes and photos are not stored in the database; only the resulting transcript enters the normal order fields. `webhook_events.payload` stores only allowlisted Twilio metadata (message SID, type, segment/media counts and similar), never the message body, profile name, phone numbers or media URLs.
+`orders.pending_questions` stores the clarifying questions the bot is still waiting on for item details and unresolved checkout clarifications, and `order_items.position` keeps the customer's item order. `orders.delivery_address`, `orders.payment_mode` and `orders.delivery_time` record how the customer wants that order delivered (delivery time defaults to ASAP when not stated). `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. `orders.udhaar_status` (`pending`, `approved` or `rejected`, only for `payment_mode = 'udhaar'`) tracks credit approval before delivery, and `payment_recorded_at` records when payment or khata settlement was recorded. `customers.address` and `customers.preferred_payment_mode` save the latest address and payment preference for repeat orders; they are updated only on confirmation or an address/payment-only first message. `customers.language` and `shops.language` default to `hi-Latn-IN`, with `hi-IN` kept for Devanagari Hindi. Short order references are derived from the order id, not stored separately. `conversation_locks` holds per-phone leases with RLS enabled and execute-only RPC access for the server role. Inbound voice notes and photos are not stored in the database; only the resulting transcript or extracted list text enters the normal order fields. `order_items.substitute` stores a shopkeeper-proposed replacement for an unavailable item. Outbound voice replies are written to the private `sarvdukaan-media` Storage bucket (created by migration 0006) with random object paths and shared through short-lived signed URLs; they contain no phone numbers or message metadata in the path. `webhook_events.payload` stores only allowlisted Twilio metadata (message SID, type, segment/media counts and similar), never the message body, profile name, phone numbers or media URLs.
 
 Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately. Approving an udhaar order posts the charge once (`khata_entries_order_udhaar_unique`), and recording payment against it posts the repayment once (`khata_entries_order_payment_unique`).
 
@@ -226,11 +231,15 @@ SHOP_NAME=
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 SUPABASE_SECRET_KEY=
+SUPABASE_MEDIA_BUCKET=sarvdukaan-media
+VOICE_REPLIES_ENABLED=true
 NEXT_PUBLIC_SITE_URL=https://sarvdukaan.saibende.in
 NEXT_PUBLIC_DEMO_VIDEO_URL=
 ```
 
 - `SHOP_NAME` is optional (default `SarvDukaan Kirana`) and names the shop record created on first contact.
+- `SUPABASE_MEDIA_BUCKET` is optional (default `sarvdukaan-media`) and names the private Storage bucket created by migration `0006` for short-lived Bulbul voice-reply files. Voice replies fall back to text if upload or signing fails.
+- `VOICE_REPLIES_ENABLED` is optional (default `true`). Set it to `false` to disable Bulbul voice replies and send text only.
 - `NEXT_PUBLIC_SITE_URL` sets the canonical origin used for metadata, Open Graph, `robots.txt` and `sitemap.xml`. It defaults to `https://sarvdukaan.saibende.in`, so it only needs overriding for preview deployments or another domain.
 - `NEXT_PUBLIC_DEMO_VIDEO_URL` is optional. Leave it unset to use `public/demo.mp4` on the landing page; set it to a direct HTTPS MP4 URL to play the demo video from external storage instead.
 - `NEXT_PUBLIC_*` values are browser-safe. Everything else (`SARVAM_API_KEY`, Twilio credentials, `SUPABASE_SECRET_KEY`) is server-side only and must never reach the client or be committed.
@@ -268,14 +277,17 @@ sarvdukaan/
 │     ├─ privacy.ts                    # Log redaction, webhook allowlist, safe text limits
 │     ├─ async.ts                      # Timeout wrapper for model and media calls
 │     ├─ db/                           # Supabase repositories (shops, customers, orders, khata, locks, webhook events)
-│     ├─ orders/                       # Order types, state machine, khata, schemas, guards, replies, voice helpers, service
+│     ├─ orders/                       # Order types, state machine, khata, schemas, guards, replies, voice/photo helpers, service
+│     │  ├─ localize.ts                # Mayura question localisation with localised fallback
+│     │  ├─ photo.ts                   # Image content-type detection, filenames, Vision language hints
+│     │  └─ voice-reply.ts             # Bulbul OGG/Opus voice replies + Hinglish transliteration + storage upload
 │     ├─ sarvam/                       # Sarvam AI client + model wrappers
 │     │  ├─ stt.ts                     # Saaras v4 — speech to text
 │     │  ├─ llm.ts                     # Sarvam 105B — extraction + conversation
 │     │  ├─ translate.ts               # Mayura — translate, transliterate, detect
 │     │  ├─ tts.ts                     # Bulbul v4 Flash — text to speech
 │     │  └─ vision.ts                  # Sarvam Vision — document and list parsing
-│     ├─ supabase/                     # Admin (server) and public (browser) clients
+│     ├─ supabase/                     # Admin (server), public (browser) clients, private media storage upload/signing
 │     └─ twilio/                       # Messaging, chunking, media download, inbound parser, signature check
 ├─ supabase/
 │  └─ migrations/
@@ -283,9 +295,10 @@ sarvdukaan/
 │     ├─ 0002_pricing_draft.sql        # Partial shopkeeper pricing reply column
 │     ├─ 0003_checkout_details.sql     # Saved address/payment + order delivery details
 │     ├─ 0004_reliability.sql          # Per-phone conversation lock + webhook rate-limit index
-│     └─ 0005_order_completion.sql     # Delivery/payment/udhaar fields, khata idempotency, language + PII cleanup
+│     ├─ 0005_order_completion.sql     # Delivery/payment/udhaar fields, khata idempotency, language + PII cleanup
+│     └─ 0006_m4_media_and_substitutions.sql # order_items.substitute + private voice-reply Storage bucket
 ├─ tests/                              # Checked-in pure + mocked-service tests (`pnpm test`)
-├─ evals/                              # Evaluation dataset + metric definitions
+├─ evals/                              # Evaluation dataset, metric definitions + runnable runner (`pnpm eval`)
 ├─ public/
 │  └─ demo.mp4                         # Optional landing-page demo recording (see Deployment)
 └─ .env.example                        # Environment variable template (no secrets)
@@ -309,7 +322,7 @@ Prerequisites: Node.js 22+, pnpm 10+.
 
    Never commit `.env` or `.env.local`.
 
-3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql`, `0002_pricing_draft.sql`, `0003_checkout_details.sql`, `0004_reliability.sql`, then `0005_order_completion.sql` — to your Supabase project (SQL editor or Supabase CLI).
+3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql`, `0002_pricing_draft.sql`, `0003_checkout_details.sql`, `0004_reliability.sql`, `0005_order_completion.sql`, then `0006_m4_media_and_substitutions.sql` — to your Supabase project (SQL editor or Supabase CLI). Migration `0006` adds `order_items.substitute` and creates the private `sarvdukaan-media` Storage bucket used by voice replies and substitutions.
 
 4. Start the development server:
 
@@ -346,7 +359,7 @@ The landing page has a "Watch it work" section directly below the hero (`#demo`,
 
 1. Drop the clip at `public/demo.mp4` (MP4, ideally H.264/AAC, around 15 seconds, under ~5 MB), commit and push so Vercel rebuilds and deploys — the video appears automatically.
 2. Or set `NEXT_PUBLIC_DEMO_VIDEO_URL` to a direct HTTPS MP4 URL in Vercel and redeploy. (YouTube/Drive share links are web pages, not direct MP4s; use a direct MP4 URL or add an embed component instead.)
-3. Until a video is present, the section shows a friendly "Demo video coming soon" placeholder. Prefer a real screen recording of the flow; with `cacheComponents` static generation, adding the file or env var requires a fresh build/redeploy.
+3. Until a video is present, the section shows a friendly "Demo video" placeholder explaining that the recording is unavailable and pointing to the live WhatsApp flow. Prefer a real screen recording of the flow; with `cacheComponents` static generation, adding the file or env var requires a fresh build/redeploy.
 
 ## Privacy and safety
 
@@ -354,9 +367,9 @@ The landing page has a "Watch it work" section directly below the hero (`#demo`,
 - Each shopkeeper can see only their own shop's orders and khata.
 - Incoming webhook requests are verified with Twilio's signature.
 - An order is forwarded to the shopkeeper only when its item list and checkout details (address + payment preference) are complete, and the customer always confirms the itemised full total before it is accepted for delivery.
-- Only the data needed for orders is stored. Voice notes are downloaded only for transcription and are not stored in the database; photos are not processed yet.
+- Only the data needed for orders is stored. Inbound voice notes are downloaded only for transcription and are not stored in the database; inbound photos are downloaded in memory and sent to Sarvam Vision for reading, and the extracted list text enters the normal order fields. Outbound voice replies are uploaded to a private Supabase Storage bucket with random object paths and shared with Twilio through one-hour signed URLs; configure a bucket lifecycle/cleanup policy if you want automatic pruning. Webhook audit rows and logs never contain message bodies, transcripts, extracted lists or media URLs.
 - Webhook audit rows keep only allowlisted Twilio metadata; message bodies, profile names, phone numbers and media URLs are left out of the audit payload, and error logs redact phone numbers and email addresses. Profile names are sanitised before persistence/display.
-- Inputs and upstream calls are bounded: webhook bodies (64 KB), inbound text (2000 characters), attachments (5 per message, 10 MB per download), model/STT/media calls (time-boxed), and outbound replies are chunked into ordered WhatsApp-sized messages.
+- Inputs and upstream calls are bounded: webhook bodies (64 KB), inbound text (2000 characters), attachments (5 per message, 10 MB per download), model/STT/translation/TTS/Vision/storage calls (time-boxed: 35s LLM, 25s STT, 30s Vision, 15s Mayura/TTS, 10s storage), and outbound replies are chunked into ordered WhatsApp-sized messages.
 - Row Level Security (RLS) is enabled in Supabase, and the secret key is used only from server-side code.
 
 ## Testing and demo
@@ -371,11 +384,16 @@ Test checklist:
 
 - Hinglish text order, Devanagari text order, Marathi voice note, and a photo of a handwritten list
 - Tricky quantities: "dedh kilo", "do packet", "250 gram", "ek dozen", mixed units
-- An unclear item → clarifying question → customer confirms
-- An unavailable item → substitute or removal → revised total → customer confirms
+- An unclear item → clarifying question → customer confirms (model questions in another language are translated with Mayura or replaced with a localised question)
+- An unavailable item → shopkeeper proposes substitute → bill shows old → new list → customer confirms or rejects
 - Customer rejects the total → shopkeeper re-enters it
-- Shopkeeper replies by voice note → availability and total are parsed correctly
+- Shopkeeper replies by voice note or photo → availability and total are parsed correctly
 - Empty, unclear or overlong voice note → friendly retry prompt and order left unchanged
+- Unreadable photo or non-image attachment → friendly localised reply and order left unchanged
+- Voice reply generated (Bulbul OGG/Opus + Mayura Hinglish transliteration) → voice note attached to confirmation/order/bill; TTS failure degrades to text
+- Bill voice note reads the total and substitutions aloud
+- More than 25 items in one message → friendly 25-item limit reply (not a generic technical error)
+- `status` after delivery → latest order status returned without calling the model
 - Udhaar approved/rejected by the shopkeeper; approved udhaar adds to khata, balance query shows the amount, and a repayment clears it
 - Shopkeeper `delivered #REF` and `paid #REF` commands update the order; repeated commands are idempotent
 - Adding items to a confirmed order merges quantities and updates checkout; explicit "new order" starts a fresh order
@@ -392,25 +410,26 @@ Test checklist:
 
 ### Evaluation
 
-We evaluate Sarvam's performance on a fixed set of 20–30 realistic orders across Hindi, Marathi and Hinglish, in Devanagari and Roman script, with loose units and code-mixed brand names.
+Run the checked-in evaluation runner over the fixed dataset in `evals/` (Hindi, Marathi and Hinglish orders in Devanagari and Roman script, with loose units and code-mixed brand names):
 
-Metrics we record:
+```bash
+# Validate the dataset without network calls
+pnpm eval:offline
 
-- Item and quantity extraction accuracy after unit normalisation
-- Clarification rate, and how many orders need more than one question
-- Saaras codemix vs default transcription on the same Hinglish/Marathi voice notes
-- Response time per step (STT, 105B, Mayura, TTS)
-- Substitution and total-confirmation correctness
-- Duplicate webhook deliveries and idempotency
+# Live evaluation against Sarvam 105B (requires SARVAM_API_KEY)
+pnpm eval -- --file evals/orders.sample.jsonl --limit 10 --out evals-report.json
+```
+
+The live runner reports: extraction exact match (item name, normalised quantity and unit), item precision/recall/F1, clarification quality (unclear cases ask at least one question; clear cases do not), 105B extraction latency (average/p50/p95) with other stages left unmeasured in the text-only run, and safety (no invented items or prices; the extraction schema has no price fields). Transcript accuracy on a recorded voice subset and per-stage Mayura/TTS latency are documented as separate manual checks. Dataset format and metric definitions live in `evals/README.md`.
 
 ### Demo walkthrough
 
-1. Customer sends a Hinglish voice note: "Bhaiya, dedh kilo atta, ek Parle-G aur ek litre tel."
-2. SarvDukaan replies with the item list (in their language/script) and asks to confirm.
-3. Shopkeeper receives the order in their language with a short voice summary, marks one item unavailable and replies with the total including delivery charge.
-4. Customer sees the revised list and full total (and can hear it read aloud), and confirms.
-5. Shopkeeper marks the order delivered on udhaar; customer receives a receipt and their khata balance.
-6. Optional: a photo of a handwritten list and a Marathi voice reminder for the udhaar.
+1. Customer sends a Hinglish voice note: "Bhaiya, dedh kilo atta, ek Parle-G aur ek litre tel." (or a photo of a handwritten list).
+2. SarvDukaan transcribes/reads it, extracts the item list and auto-confirms if address and payment are known; otherwise it asks for everything missing in one reply.
+3. Shopkeeper receives the order in their language with a Bulbul voice summary, marks one item unavailable with a substitute and replies with the total including delivery charge.
+4. Customer sees the revised list with the old → new substitution and full total, hears it read aloud in a Bulbul voice note, and confirms.
+5. Shopkeeper marks the order delivered on udhaar; customer receives a receipt, their khata balance and a voice reply.
+6. Optional: a photo of a handwritten list and a Marathi voice reminder for the udhaar (voice reminders are a planned extension).
 
 ## Roadmap
 
@@ -425,33 +444,37 @@ Metrics we record:
 - [x] Shopkeeper delivery/payment recording and udhaar approval with khata balance
 - [x] Add-to-confirmed-order items, item guards, localised clarifications and checked-in tests
 - [x] Shopkeeper text pricing and customer confirmation, rejection or cancellation of the full total
-- [ ] Unavailable item → substitute or remove, with re-confirmation
+- [x] Unavailable item → substitute or remove, with re-confirmation (old → new substitution list on the bill)
 - [x] Voice note orders (Saaras v4, codemix mode)
-- [ ] Mayura translation and transliteration for shopkeeper ↔ customer
+- [x] Mayura translation and transliteration for shopkeeper ↔ customer (clarification localisation + Hinglish speech transliteration)
 - [x] Udhaar record with running balance
-- [ ] Photo list orders (Sarvam Vision)
-- [ ] Voice replies (Bulbul v4 Flash, OGG/Opus)
+- [x] Photo list orders (Sarvam Vision)
+- [x] Voice replies (Bulbul v4 Flash, OGG/Opus)
 - [x] Shopkeeper voice-note replies
-- [ ] Read-aloud total before confirmation
+- [x] Read-aloud total before confirmation
 - [ ] Khata voice reminders
 - [ ] Samvaad voice call fallback for unresponsive shopkeeper (stretch)
-- [ ] Sarvam evaluation set (20–30 orders) with metrics
+- [x] Sarvam evaluation set (20 seed orders) with metrics and runnable runner (`pnpm eval`)
+- [ ] Record voice-transcript subset (Saaras codemix vs default)
 - [ ] Test with a real shop
 - [x] Live link at [sarvdukaan.saibende.in](https://sarvdukaan.saibende.in)
-- [ ] Demo video on the landing page
+- [ ] Demo video on the landing page (local `public/demo.mp4` exists; production deployment needs verification)
 
 ## Limitations
 
 - One shop only (the schema is ready for multiple)
 - Prices are entered by the shopkeeper; there is no product and price catalogue yet
-- Customer and shopkeeper voice-note inputs are supported (Saaras v4, codemix mode, automatic language detection); replies and bills are text-only for now
-- Photo lists are not supported yet; images get a friendly unsupported reply
+- Customer and shopkeeper voice-note inputs are supported (Saaras v4, codemix mode, automatic language detection), and replies include Bulbul OGG/Opus voice notes on confirmations, new-order notifications and bills. Khata voice reminders and the Samvaad call fallback are planned extensions, not built yet
+- Photo orders use Sarvam Vision on image attachments (JPG/PNG/WebP, in-memory, 30-second budget); PDFs, video and other files get a friendly unsupported reply. Handwriting recognition can make mistakes, so the extracted list is shown for confirmation
+- Substitutions are shopkeeper-proposed replacement names shown old → new on the bill; there is no catalogue to validate replacement products or prices, and the shopkeeper's stated total stays authoritative
+- Voice replies need migration `0006` (private `sarvdukaan-media` bucket) and a short-lived signed URL; if TTS, transliteration or storage fails the reply falls back to text. Voice replies are only attached to selected messages (confirmations, shopkeeper new-order summaries and bills) to balance cost and latency
 - No online payment gateway, maps or delivery fleet; card payments are not supported. Cash/UPI collection is recorded by the shopkeeper's `paid` command; SarvDukaan does not charge or verify UPI payments itself
-- Operational limits: up to 25 items per order, 2000 characters per inbound text message, 5 attachments per message, 10 MB per media download, and replies chunked up to about four WhatsApp-sized messages (very long replies are truncated with an ellipsis)
+- Operational limits: up to 25 items per order (extraction returns up to 50 so the bot can show a friendly limit message), 2000 characters per inbound text message, 5 attachments per message, 10 MB per media download, and replies chunked up to about four WhatsApp-sized messages (very long replies are truncated with an ellipsis)
 - Rate limiting is a per-phone inbound message cap stored from recent webhook events, not a distributed quota service
 - The Twilio Sandbox has trial limits: every tester must join it, opt-in expires after 3 days of inactivity, and free-form WhatsApp replies only work inside the 24-hour session window
 - Synchronous Saaras calls are limited to about 30 seconds of audio; longer voice notes get a friendly retry prompt and would need batch STT (not implemented yet)
 - Native WhatsApp voice-note bubbles require OGG/Opus; other audio formats arrive as regular audio attachments
+- The checked-in evaluation dataset has 20 seed cases; growing it further (20–30 target with more code-mixed variety) and recording a voice transcript subset are still to do
 - Speech and item extraction can make mistakes (accents, dialects, unusual brand names), so users confirm every order
 
 ## Future plans

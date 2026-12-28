@@ -41,6 +41,7 @@ function toOrderItem(row: OrderItemRow): OrderItem {
     unitPrice: row.unit_price,
     available: row.available,
     note: row.note,
+    substitute: row.substitute ?? null,
   };
 }
 
@@ -237,6 +238,28 @@ export async function findConfirmedOrdersForShop(
   if (error) throw dbError("Failed to load orders awaiting pricing", error);
   if (!data || data.length === 0) return [];
   return Promise.all(data.map((row) => withItems(db, row)));
+}
+
+/**
+ * Most recent order in any status for a customer. Used by post-delivery
+ * "status" questions after an order has left the active set.
+ */
+export async function findLatestOrderForCustomer(
+  db: DbClient,
+  customerId: string,
+): Promise<Order | null> {
+  const { data, error } = await db
+    .from("orders")
+    .select("*")
+    .eq("customer_id", customerId)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle<OrderRow>();
+
+  if (error) throw dbError("Failed to load latest order", error);
+  if (!data) return null;
+  return withItems(db, data);
 }
 
 /** Most recent completed/accepted order, used for "same as last time" reorders. */
@@ -582,6 +605,7 @@ export interface PriceOrderItemInput {
   available: boolean;
   unitPrice: number | null;
   note: string | null;
+  substitute: string | null;
 }
 
 export interface PriceOrderInput {
@@ -617,6 +641,7 @@ export async function priceOrder(
         available: item.available,
         unit_price: item.available ? item.unitPrice : null,
         note: item.note,
+        substitute: item.available ? null : item.substitute,
       })
       .eq("id", item.id)
       .eq("order_id", input.orderId)
