@@ -22,7 +22,7 @@ Quick snapshot of what exists, what is live, and what comes next. For the full p
 | Checkout details + repeat ordering (address, COD/UPI/udhaar, delivery time, 1–2 message confirm) | ✅ Committed and pushed (`a7fc134`); migration `0003` handled per user |
 | Reliability batch (audit #1–#7, #9, #12, #15, #16, #18: expiry, locks, rate limit, `#REF`/FIFO, post-confirm edits, guards) | ✅ Committed and pushed (`a7fc134`); migration `0004` handled per user |
 | Approved audit fixes (#10, #11, #13, #14, #17, #19–#24: delivery/payment recording, udhaar approval + khata, add-to-confirmed-order, item guards, localised clarifications, Hindi/Hinglish stored split, limits/privacy/timeouts, checked-in tests) | ✅ Committed and pushed (`1fb1449`); migration `0005` handled per user; `pnpm test` added |
-| M4 batch — Bulbul voice replies + Mayura, Sarvam Vision photo orders, substitutions, eval runner, landing copy, small fixes | 🟡 Implemented locally in working tree; awaiting permission to commit/push; migration `0006` pending |
+| M4 batch — Bulbul voice replies + Mayura, Sarvam Vision photo orders, substitutions, eval runner, landing copy, small fixes | ✅ Committed and pushed (`d1b6dd7`); migration `0006` pending application |
 | Samvaad voice-call fallback / khata voice reminders | ⏳ Optional stretch, not built |
 | Landing page problem section & demo-video slot | ✅ Committed and pushed (`2302cd4`) with `public/demo.mp4` below the hero; CTA/demo copy refreshed in M4 batch |
 | Evaluations runner | ✅ `pnpm eval` / `pnpm eval:offline` over 20-case dataset with metrics; live metrics not yet run |
@@ -269,7 +269,7 @@ All components are server components (no client-side JS added), responsive at 39
   - `pnpm build` — passed (run after docs edits in final verification; rerun confirmed green).
 - **Not yet done for live**: apply `0003`, `0004`, `0005` in Supabase SQL editor; fix Vercel deployment Git connection/redeploy; join second customer phone to Twilio Sandbox; clarify user's delivery-time semantics and whether to keep real `SHOPKEEPER_PHONE` in `.env.example`.
 
-### 13. M4 batch — voice replies, Mayura, Vision photo orders, substitutions, evals, landing & small fixes (implemented locally, uncommitted)
+### 13. M4 batch — voice replies, Mayura, Vision photo orders, substitutions, evals, landing & small fixes (committed and pushed as `d1b6dd7`)
 
 - **Scope**: finish Milestone 4 infrastructure and polish: Bulbul v4 Flash voice replies (OGG/Opus) with read-aloud totals, Mayura translation/transliteration, Sarvam Vision photo orders (customers + shopkeeper pricing photos), explicit old → new substitutions, runnable evaluation runner + metrics over a 20-case dataset, stale landing/demo/README copy, post-delivery `status` lookup from latest order, and a friendly >25-item reply.
 - **Migration** (`supabase/migrations/0006_m4_media_and_substitutions.sql`, **unapplied**): adds nullable `order_items.substitute text`; creates private Storage bucket `sarvdukaan-media` (1 MB limit, `audio/ogg` allowed) for short-lived voice-reply files. Apply after `0005` in the Supabase SQL editor. `SUPABASE_MEDIA_BUCKET` can override the bucket name.
@@ -299,7 +299,7 @@ All components are server components (no client-side JS added), responsive at 39
   - `README.md`: updated status, solution, how-it-works, edge cases, Sarvam usage, engineering notes, data model, env vars, project structure, migrations, privacy, testing/evaluation, roadmap ticks (substitutions, Mayura, photo, voice replies, read-aloud total, eval runner) and limitations.
 - **Tests stubs**: `tests/loader.mjs` now stubs `@/lib/sarvam/tts`, `translate`, `vision`, `@/lib/supabase/storage`; new stubs `tts.mjs`, `translate.mjs`, `vision.mjs`, `storage.mjs`; `twilio.mjs` records `mediaUrl`; `db.mjs` adds `findLatestOrderForCustomer` and `substitute` fields. Added pure tests (order limit, substitution normalize/merge/resolve, bill/speech/photo builders all languages, image helpers, speech sanitisation/profiles) and service scenarios (post-delivery status, >25 friendly reply, voice replies + Mayura transliteration + TTS fallback + opt-out, Mayura question translation, customer photo + mixed attachments + failure + unsupported, shopkeeper photo pricing, substitutions stored/billed/replayed/accepted).
 - **Verification (28 Dec 2026, local)**: see "Commands and checks" below after running typecheck/lint/test/build + `pnpm eval:offline`.
-- **Not yet done**: apply `0006_m4_media_and_substitutions.sql`; live voice/photo/substitution/E2E verification; live `pnpm eval` run with Sarvam credits; commit/push permission.
+- **Not yet done**: apply `0006_m4_media_and_substitutions.sql`; live voice/photo/substitution/E2E verification; live `pnpm eval` run with Sarvam credits.
 
 ### 11. Documentation
 
@@ -311,7 +311,7 @@ All components are server components (no client-side JS added), responsive at 39
 The public site, scaffold, Milestones 1–4 flows and the M4 batch (section 13) are implemented in the working tree. The README roadmap is the source of truth; highest-level remaining gaps:
 
 1. **Operational rollout** — user confirmed migrations `0003`–`0005`, Vercel redeploy, second-phone Sandbox join and production env vars handled. **Apply `0006_m4_media_and_substitutions.sql`** in the Supabase SQL editor before live voice replies/substitutions (adds `order_items.substitute` and the private `sarvdukaan-media` Storage bucket); set `SUPABASE_MEDIA_BUCKET`/`VOICE_REPLIES_ENABLED` if overriding defaults. Live E2E for the new voice/photo/substitution flows and a live `pnpm eval` run are still to do.
-2. **Commit/push M4 batch** — implemented locally, not committed; ask permission before committing/pushing (exclude `AGENTS.md`).
+2. **Commit/push M4 batch** — done: committed and pushed as `d1b6dd7` (excluded untracked `AGENTS.md`).
 3. **Khata reminders and reporting** — khata entries, approval, balance queries and repayments work; voice reminders, balance list/history and shopkeeper khata summaries are not built.
 4. **Samvaad voice call fallback** (stretch) — not started.
 5. **Voice-transcript evaluation subset** — the 20-case text dataset and live runner exist; recorded Hinglish/Marathi voice notes for Saaras codemix vs default comparison are not recorded yet.
