@@ -361,9 +361,9 @@ The app deploys to Vercel with the custom domain `https://sarvdukaan.saibende.in
 
 ### Landing page demo video
 
-The landing page has a "Watch it work" section directly below the hero (`#demo`, `src/components/landing/demo-video.tsx`) that plays a 15-second demo walkthrough when a video is configured. To add your recording:
+The landing page has a "Watch it work" section directly below the hero (`#demo`, `src/components/landing/demo-video.tsx`) that plays a full-feature demo walkthrough (text, voice note and photo-list orders, pricing and substitutions, Bulbul voice bill, udhaar approval, khata history, summary and voice reminders) when a video is configured. The narrator voice, customer voice notes, read-aloud bill and khata reminder are generated with Bulbul v4 Flash. To add your recording:
 
-1. Drop the clip at `public/demo.mp4` (MP4, ideally H.264/AAC, around 15 seconds, under ~5 MB), commit and push so Vercel rebuilds and deploys — the video appears automatically.
+1. Drop the clip at `public/demo.mp4` (MP4, ideally H.264/AAC, around 100 seconds, under ~10 MB), commit and push so Vercel rebuilds and deploys — the video appears automatically.
 2. Or set `NEXT_PUBLIC_DEMO_VIDEO_URL` to a direct HTTPS MP4 URL in Vercel and redeploy. (YouTube/Drive share links are web pages, not direct MP4s; use a direct MP4 URL or add an embed component instead.)
 3. Until a video is present, the section shows a friendly "Demo video" placeholder explaining that the recording is unavailable and pointing to the live WhatsApp flow. Prefer a real screen recording of the flow; with `cacheComponents` static generation, adding the file or env var requires a fresh build/redeploy.
 

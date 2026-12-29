@@ -24,11 +24,12 @@ export function DemoVideo() {
             Watch it work
           </p>
           <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight text-forest-900 sm:text-4xl lg:text-[2.75rem] lg:leading-tight">
-            A 15-second order, from voice note to confirmed total.
+            One order, every channel — from first message to paid khata.
           </h2>
           <p className="mt-4 text-base leading-7 text-forest-900/70">
-            Customer voice note → Saaras v4 transcript → Sarvam 105B item list →
-            the shopkeeper&apos;s bill, read aloud with Bulbul → total accepted.
+            A full walkthrough: text, voice note and photo-list orders → Sarvam 105B
+            extraction → shopkeeper pricing, substitutions and read-aloud bill →
+            udhaar approval, khata history, summary and voice reminders.
           </p>
         </div>
 
@@ -53,15 +54,16 @@ export function DemoVideo() {
                   Demo video
                 </p>
                 <p className="max-w-md text-sm leading-6 text-cream-50/65">
-                  The 15-second walkthrough recording is unavailable right now.
-                  Try the live WhatsApp ordering flow at sarvdukaan.saibende.in.
+                  The walkthrough recording is unavailable right now. Try the
+                  live WhatsApp ordering flow at sarvdukaan.saibende.in.
                 </p>
               </div>
             )}
           </div>
           <p className="mt-4 text-center text-xs leading-5 text-forest-900/55">
             Built with Sarvam Saaras v4, Sarvam 105B, Mayura, Bulbul v4 Flash and
-            Sarvam Vision. Live ordering runs on WhatsApp at sarvdukaan.saibende.in.
+            Sarvam Vision. Voiceover and in-chat audio are generated with Bulbul v4
+            Flash. Live ordering runs on WhatsApp at sarvdukaan.saibende.in.
           </p>
         </div>
       </div>

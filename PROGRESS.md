@@ -28,7 +28,7 @@ Quick snapshot of what exists, what is live, and what comes next. For the full p
 | Samvaad voice-call fallback | ⏳ Optional stretch, not built |
 | Landing page problem section & demo-video slot | ✅ Committed and pushed (`2302cd4`) with `public/demo.mp4` below the hero; CTA/demo copy refreshed in M4 batch |
 | Evaluations runner | ✅ `pnpm eval` / `pnpm eval:offline` over 20-case dataset with metrics; live metrics not yet run |
-| Demo video | ✅ Local recording (`public/demo.mp4`, ~33 MB) and embedded below hero; check production after next redeploy |
+| Demo video | ✅ Updated local recording (`public/demo.mp4`, ~103 s, ~4.6 MB) with **real Sarvam Bulbul v4 Flash voiceover, customer voice note, bill read-aloud and khata reminder**, showcasing text/voice/photo orders, pricing & substitutions, udhaar/khata history/summary/reminders and safeguards; embedded below hero, **uncommitted** and needs Vercel redeploy |
 
 ## What is completed
 
@@ -349,6 +349,7 @@ All components are server components (no client-side JS added), responsive at 39
   - Customer bare `khata`/`udhaar` during an accepted rejected-udhaar order replies with the COD/UPI rejection prompt without an LLM call; explicit balance/history questions still answer normally.
   - `ensureCustomer` / `ensureShop` unique-race fallbacks re-apply pending name/language updates instead of returning the stale raced row (fake-DB tests cover both).
 - **Tests/docs**: `tests/pure.test.mjs` expanded from 18 to 25 tests (privacy allowlist/surrogate slicing, status callback/content helpers, command/reminder/payment negation guards, delivery-time limit, reprice charge, streamed media cap + direct download, fake-DB race/recordOrderPayment/addItems regressions); `tests/service.test.mjs` expanded to 26 subtests (reprice delivery preservation/mismatch, rejected udhaar bare-khata/approval block, batched Mayura call, negated payment checkout, reminder remaining with failures/round-robin, optional transliteration). README/.env.example updated; `0006`/`0007` remain pending. `SHOPKEEPER_PHONE` real value in `.env.example` and delivery-time "free for some time" semantics remain open user questions.
+- **Full-feature demo video (local, uncommitted)**: rebuilt `public/demo.mp4` (~103 s, 1280×720 H.264/AAC, ~4.6 MB) without physical phones using a deterministic canvas mockup of two WhatsApp chats (customer + shopkeeper) rendered and recorded in headless Chrome (`MediaRecorder` MP4). Audio is generated with the real **Sarvam Bulbul v4 Flash** API (`simran_en_narration` for English narration; `ritu_hi_customer` for the Hinglish customer voice note, bill read-aloud and khata reminder) plus soft message blips; live TTS scripts used local `.env` key without exposing it (15 short clips, ~90 s of speech). Scenes: intro/stack; text order + auto-confirm + 105B callout; voice note (Saaras v4 codemix transcript), photo shopping list (Sarvam Vision) and Hindi/Mayura clarification; shopkeeper pricing, old→new substitution, Bulbul read-aloud bill, total rejection and re-price with previous delivery charge preserved; udhaar approval with khata balance/history; shopkeeper khata summary and voice reminder; 8-card feature grid (add items, reorder, edits, 4 languages, guards, pricing safety, abuse/cost limits, privacy/tests); outro with live URL/GitHub/stack and Bulbul voiceover credit. Updated `src/components/landing/demo-video.tsx` copy and README demo section. Temporary generator scripts/clips live under `C:\Users\Dream Computer\AppData\Local\Temp\opencode\sd-demo\`.
 
 ### 11. Documentation
 
@@ -500,7 +501,7 @@ tests/                                   loader + stubs + pure/service tests
 | `a33fcc1` | docs: record M4 batch commit in progress notes — committed and pushed to `origin/main` |
 | `9554a8c` | feat: add M5 khata history, summary and voice reminders — committed and pushed to `origin/main` |
 
-Working tree state: M5 feature commit `9554a8c` is pushed; post-M5 audit hardening (source, tests, README, `.env.example`, PROGRESS) is implemented locally and uncommitted. Generated `AGENTS.md` remains untracked and must not be committed. Ask before commits, pushes, deploys or applying migrations.
+Working tree state: M5 feature commit `9554a8c` and audit-hardening commit `90b54b5` are pushed. New full-feature demo video and matching copy/docs changes are local and **uncommitted** (`public/demo.mp4`, `src/components/landing/demo-video.tsx`, `README.md`, `PROGRESS.md`). Generated `AGENTS.md` remains untracked and must not be committed. Ask before commits, pushes, deploys or applying migrations.
 
 ## How to resume
 
