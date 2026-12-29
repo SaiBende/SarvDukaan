@@ -3,9 +3,10 @@ import {
   MAX_ORDER_QUESTIONS,
 } from "@/lib/orders/limits";
 import type { PricingIssue } from "@/lib/orders/pricing";
-import type { ItemGuardIssue } from "@/lib/orders/guards";
+import { orderRef, type ItemGuardIssue } from "@/lib/orders/guards";
+import { formatKhataDate } from "@/lib/orders/khata";
 import { roundMoney, type OrderItemDraft } from "@/lib/orders/schemas";
-import type { Order, OrderItem, PaymentMode } from "@/lib/orders/types";
+import type { KhataEntry, Order, OrderItem, PaymentMode } from "@/lib/orders/types";
 import { truncateText } from "@/lib/privacy";
 
 export type ReplyLanguage = "hinglish" | "hindi" | "marathi" | "english";
@@ -1552,6 +1553,151 @@ const COPY = {
     english:
       "Udhaar for order #{ref} was already rejected — waiting for the customer to choose COD or UPI.",
   },
+  khataHistoryTitle: {
+    hinglish: "Khata history (latest pehle):",
+    hindi: "खाता विवरण (नवीनतम पहले):",
+    marathi: "खाते तपशील (नवीनतम आधी):",
+    english: "Khata history (latest first):",
+  },
+  khataHistoryEmpty: {
+    hinglish: "Abhi tak koi khata entry nahi hai.",
+    hindi: "अभी तक कोई खाता प्रविष्टि नहीं है।",
+    marathi: "अद्याप कोणतीही खाते नोंद नाही.",
+    english: "There are no khata entries yet.",
+  },
+  khataHistoryMore: {
+    hinglish: "… aur purani entries bhi hain.",
+    hindi: "… और पुरानी प्रविष्टियाँ भी हैं।",
+    marathi: "… आणि जुन्या नोंदी देखील आहेत.",
+    english: "… and older entries exist too.",
+  },
+  khataEntryUdhaar: {
+    hinglish: "Udhaar",
+    hindi: "उधार",
+    marathi: "उधारी",
+    english: "Udhaar",
+  },
+  khataEntryPayment: {
+    hinglish: "Payment",
+    hindi: "भुगतान",
+    marathi: "पेमेंट",
+    english: "Payment",
+  },
+  shopKhataSummaryTitle: {
+    hinglish: "Khata summary — kul bakaya ₹{total} ({count} customers):",
+    hindi: "खाता सारांश — कुल बकाया ₹{total} ({count} ग्राहक):",
+    marathi: "खाते सारांश — एकूण बाकी ₹{total} ({count} ग्राहक):",
+    english: "Khata summary — total outstanding ₹{total} ({count} customers):",
+  },
+  shopKhataSummaryEmpty: {
+    hinglish: "Abhi kisi customer ka khata bakaya nahi hai.",
+    hindi: "अभी किसी ग्राहक का खाता बकाया नहीं है।",
+    marathi: "सध्या कोणत्याही ग्राहकाचे खाते बाकी नाही.",
+    english: "No customer has an outstanding khata balance right now.",
+  },
+  shopKhataSummaryMore: {
+    hinglish: "… aur {count} customers",
+    hindi: "… और {count} ग्राहक",
+    marathi: "… आणि {count} ग्राहक",
+    english: "… and {count} more customers",
+  },
+  shopKhataSummaryReminded: {
+    hinglish: "reminded {date}",
+    hindi: "रिमाइंडर: {date}",
+    marathi: "आठवण: {date}",
+    english: "reminded {date}",
+  },
+  shopKhataSummaryHint: {
+    hinglish:
+      "Reminder bhejne ke liye: 'remind khata all' ya 'remind khata 9876543210'.",
+    hindi:
+      "रिमाइंडर भेजने के लिए: 'remind khata all' या 'remind khata 9876543210'।",
+    marathi:
+      "आठवण पाठवण्यासाठी: 'remind khata all' किंवा 'remind khata 9876543210'.",
+    english:
+      "To send reminders: 'remind khata all' or 'remind khata 9876543210'.",
+  },
+  khataReminderUsage: {
+    hinglish:
+      "Kis customer ko reminder bhejna hai? 'remind khata all' ya 'remind khata <phone number>' bhejiye.",
+    hindi:
+      "किस ग्राहक को रिमाइंडर भेजना है? 'remind khata all' या 'remind khata <फोन नंबर>' भेजिए।",
+    marathi:
+      "कोणत्या ग्राहकाला आठवण पाठवायची? 'remind khata all' किंवा 'remind khata <फोन नंबर>' पाठवा.",
+    english:
+      "Who should get the reminder? Reply 'remind khata all' or 'remind khata <phone number>'.",
+  },
+  khataReminderNoPendingForPhone: {
+    hinglish: "Is number ka koi pending khata balance nahi mila.",
+    hindi: "इस नंबर का कोई बकाया खाता बैलेंस नहीं मिला।",
+    marathi: "या नंबरचे कोणतेही बाकी खाते शिल्लक सापडले नाही.",
+    english: "I couldn't find an outstanding khata balance for that number.",
+  },
+  khataReminderAmbiguous: {
+    hinglish:
+      "Ye number ek se zyada customers se match karta hai — poora 10-digit number bhejiye.",
+    hindi:
+      "यह नंबर एक से ज़्यादा ग्राहकों से मेल खाता है — पूरा 10 अंकों का नंबर भेजिए।",
+    marathi:
+      "हा नंबर एकापेक्षा जास्त ग्राहकांशी जुळतो — पूरा 10 अंकी नंबर पाठवा.",
+    english:
+      "That number matches more than one customer — please send the full 10-digit number.",
+  },
+  khataReminderAllClear: {
+    hinglish:
+      "Koi pending khata balance nahi hai — reminder bhejne ki zaroorat nahi.",
+    hindi:
+      "कोई बकाया खाता बैलेंस नहीं है — रिमाइंडर भेजने की ज़रूरत नहीं।",
+    marathi:
+      "कोणतेही बाकी खाते शिल्लक नाही — आठवण पाठवण्याची गरज नाही.",
+    english: "There are no outstanding khata balances — no reminder needed.",
+  },
+  khataReminderSentTitle: {
+    hinglish: "Khata reminder bhej diya ({count}):",
+    hindi: "खाता रिमाइंडर भेज दिया ({count}):",
+    marathi: "खाते आठवण पाठवली ({count}):",
+    english: "Khata reminder sent ({count}):",
+  },
+  khataReminderFailedNote: {
+    hinglish:
+      "{count} reminder bhej nahi paaye — thodi der baad dobara try kijiye.",
+    hindi:
+      "{count} रिमाइंडर नहीं भेज पाए — थोड़ी देर बाद दोबारा कोशिश कीजिए।",
+    marathi:
+      "{count} आठवणी पाठवता आल्या नाहीत — थोड्या वेळाने पुन्हा प्रयत्न करा.",
+    english:
+      "Couldn't send {count} reminder(s) — please try again in a little while.",
+  },
+  khataReminderRemainingNote: {
+    hinglish:
+      "… aur {count} customers bache hain, agli baar 'remind khata all' bhejiye.",
+    hindi:
+      "… और {count} ग्राहक बाकी हैं, अगली बार 'remind khata all' भेजिए।",
+    marathi:
+      "… आणि {count} ग्राहक शिल्लक आहेत, पुढच्या वेळी 'remind khata all' पाठवा.",
+    english:
+      "… {count} more customers remain; send 'remind khata all' again next time.",
+  },
+  khataReminderNamed: {
+    hinglish:
+      "Namaste {name}, {shop} se yaad dila rahe hain — aapka khata balance ₹{balance} hai. Kripya samay par payment kar dijiye. Dhanyavaad.",
+    hindi:
+      "नमस्ते {name}, {shop} से याद दिला रहे हैं — आपका खाता बैलेंस ₹{balance} है। कृपया समय पर भुगतान कर दीजिए। धन्यवाद।",
+    marathi:
+      "नमस्कार {name}, {shop} कडून आठवण देत आहोत — तुमचे खाते शिल्लक ₹{balance} आहे. कृपया वेळेवर पेमेंट करा. धन्यवाद.",
+    english:
+      "Hello {name}, a gentle reminder from {shop} — your khata balance is ₹{balance}. Please make the payment at your convenience. Thank you.",
+  },
+  khataReminderGeneric: {
+    hinglish:
+      "Namaste, {shop} se yaad dila rahe hain — aapka khata balance ₹{balance} hai. Kripya samay par payment kar dijiye. Dhanyavaad.",
+    hindi:
+      "नमस्ते, {shop} से याद दिला रहे हैं — आपका खाता बैलेंस ₹{balance} है। कृपया समय पर भुगतान कर दीजिए। धन्यवाद।",
+    marathi:
+      "नमस्कार, {shop} कडून आठवण देत आहोत — तुमचे खाते शिल्लक ₹{balance} आहे. कृपया वेळेवर पेमेंट करा. धन्यवाद.",
+    english:
+      "Hello, a gentle reminder from {shop} — your khata balance is ₹{balance}. Please make the payment at your convenience. Thank you.",
+  },
 } as const satisfies Record<string, Record<ReplyLanguage, string>>;
 
 function bullets(lines: string[]): string {
@@ -2736,4 +2882,202 @@ export function buildShopUdhaarRejectedWaiting(
   language: ReplyLanguage,
 ): string {
   return formatTemplate(COPY.shopUdhaarRejectedWaiting[language], { ref });
+}
+
+export interface KhataHistoryReplyInput {
+  balance: number;
+  entries: readonly Pick<
+    KhataEntry,
+    "type" | "amount" | "orderId" | "createdAt"
+  >[];
+  hasMore?: boolean;
+  language: ReplyLanguage;
+}
+
+function formatKhataEntryLine(
+  entry: Pick<KhataEntry, "type" | "amount" | "orderId" | "createdAt">,
+  language: ReplyLanguage,
+): string {
+  const date = formatKhataDate(entry.createdAt);
+  const typeLabel =
+    entry.type === "udhaar"
+      ? COPY.khataEntryUdhaar[language]
+      : COPY.khataEntryPayment[language];
+  const sign = entry.type === "udhaar" ? "+" : "-";
+  const amount = `₹${formatTemplateAmount(entry.amount)}`;
+  const ref = entry.orderId ? ` · #${orderRef(entry.orderId)}` : "";
+  return `${date ? `${date} · ` : ""}${typeLabel} ${sign}${amount}${ref}`;
+}
+
+export function buildKhataHistoryReply({
+  balance,
+  entries,
+  hasMore = false,
+  language,
+}: KhataHistoryReplyInput): string {
+  const balanceLine = formatTemplate(COPY.khataBalance[language], {
+    balance: formatTemplateAmount(balance),
+  });
+
+  if (entries.length === 0) {
+    return joinBlocks([balanceLine, COPY.khataHistoryEmpty[language]]);
+  }
+
+  return joinBlocks([
+    balanceLine,
+    COPY.khataHistoryTitle[language],
+    bullets(entries.map((entry) => formatKhataEntryLine(entry, language))),
+    hasMore ? COPY.khataHistoryMore[language] : "",
+  ]);
+}
+
+export interface KhataSummaryAccountInput {
+  name: string | null;
+  phone: string;
+  balance: number;
+  lastRemindedAt?: string | null;
+}
+
+export interface ShopKhataSummaryReplyInput {
+  totalOutstanding: number;
+  accounts: readonly KhataSummaryAccountInput[];
+  totalAccounts?: number;
+  language: ReplyLanguage;
+}
+
+export function buildShopKhataSummaryReply({
+  totalOutstanding,
+  accounts,
+  totalAccounts,
+  language,
+}: ShopKhataSummaryReplyInput): string {
+  if (accounts.length === 0) return COPY.shopKhataSummaryEmpty[language];
+
+  const totalCount = totalAccounts ?? accounts.length;
+  const lines = accounts.map((account) => {
+    const label = account.name
+      ? `${account.name} (${account.phone})`
+      : account.phone;
+    const remindedDate = formatKhataDate(account.lastRemindedAt);
+    const reminded = remindedDate
+      ? ` (${formatTemplate(COPY.shopKhataSummaryReminded[language], {
+          date: remindedDate,
+        })})`
+      : "";
+    return `${label} — ₹${formatTemplateAmount(account.balance)}${reminded}`;
+  });
+  const remaining = Math.max(0, totalCount - accounts.length);
+
+  return joinBlocks([
+    formatTemplate(COPY.shopKhataSummaryTitle[language], {
+      total: formatTemplateAmount(totalOutstanding),
+      count: String(totalCount),
+    }),
+    bullets(lines),
+    remaining > 0
+      ? formatTemplate(COPY.shopKhataSummaryMore[language], {
+          count: String(remaining),
+        })
+      : "",
+    COPY.shopKhataSummaryHint[language],
+  ]);
+}
+
+export interface KhataReminderMessageInput {
+  name: string | null;
+  balance: number;
+  shopName: string;
+  language: ReplyLanguage;
+}
+
+export function buildKhataReminderMessage({
+  name,
+  balance,
+  shopName,
+  language,
+}: KhataReminderMessageInput): string {
+  const template = name
+    ? COPY.khataReminderNamed[language]
+    : COPY.khataReminderGeneric[language];
+  return formatTemplate(template, {
+    name: name ?? "",
+    shop: shopName,
+    balance: formatTemplateAmount(balance),
+  });
+}
+
+export interface KhataReminderRecipientInput {
+  name: string | null;
+  phone: string;
+  balance: number;
+}
+
+export interface KhataReminderResultReplyInput {
+  sent: readonly KhataReminderRecipientInput[];
+  failed: number;
+  remaining?: number;
+  language: ReplyLanguage;
+}
+
+export function buildKhataReminderResultReply({
+  sent,
+  failed,
+  remaining = 0,
+  language,
+}: KhataReminderResultReplyInput): string {
+  const blocks: string[] = [];
+  if (sent.length > 0) {
+    blocks.push(
+      formatTemplate(COPY.khataReminderSentTitle[language], {
+        count: String(sent.length),
+      }),
+    );
+    blocks.push(
+      bullets(
+        sent.map((recipient) => {
+          const label = recipient.name
+            ? `${recipient.name} (${recipient.phone})`
+            : recipient.phone;
+          return `${label} — ₹${formatTemplateAmount(recipient.balance)}`;
+        }),
+      ),
+    );
+  }
+  if (failed > 0) {
+    blocks.push(
+      formatTemplate(COPY.khataReminderFailedNote[language], {
+        count: String(failed),
+      }),
+    );
+  }
+  if (remaining > 0) {
+    blocks.push(
+      formatTemplate(COPY.khataReminderRemainingNote[language], {
+        count: String(remaining),
+      }),
+    );
+  }
+  return joinBlocks(blocks) || COPY.khataReminderAllClear[language];
+}
+
+export function buildKhataReminderUsageReply(language: ReplyLanguage): string {
+  return COPY.khataReminderUsage[language];
+}
+
+export function buildKhataReminderNoPendingForPhoneReply(
+  language: ReplyLanguage,
+): string {
+  return COPY.khataReminderNoPendingForPhone[language];
+}
+
+export function buildKhataReminderAmbiguousReply(
+  language: ReplyLanguage,
+): string {
+  return COPY.khataReminderAmbiguous[language];
+}
+
+export function buildKhataReminderAllClearReply(
+  language: ReplyLanguage,
+): string {
+  return COPY.khataReminderAllClear[language];
 }

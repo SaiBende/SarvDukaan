@@ -4,7 +4,7 @@
 
 A WhatsApp ordering assistant for neighbourhood kirana shops, built with Sarvam AI for the [Sarvam Year-End Hackathon](https://www.sarvam.ai/year-end-hackathon) (Dec 25–30, 2026). Track: Open Initiative.
 
-> **Status:** Milestones 1–4 are implemented in the codebase: WhatsApp text, voice-note and photo-list orders; shopkeeper pricing and total confirmation; Bulbul v4 Flash voice replies with read-aloud totals; Mayura translation/transliteration; Sarvam Vision photo reading; substitutions shown old → new; checkout details (delivery address, payment preference and delivery time), one-message repeat/reorder, add-to-confirmed-order handling, shopkeeper delivery/payment recording, udhaar approval with khata balance; reliability/privacy guards; and a runnable evaluation runner with metrics. Checked-in pure and mocked-service tests cover these flows. Migrations `0001`–`0005` are applied; apply `0006_m4_media_and_substitutions.sql` (substitutions column and private voice-reply storage bucket) before using those M4 storage features live.
+> **Status:** Milestones 1–5 are implemented in the codebase: WhatsApp text, voice-note and photo-list orders; shopkeeper pricing and total confirmation; Bulbul v4 Flash voice replies with read-aloud totals; Mayura translation/transliteration; Sarvam Vision photo reading; substitutions shown old → new; checkout details (delivery address, payment preference and delivery time), one-message repeat/reorder, add-to-confirmed-order handling, shopkeeper delivery/payment recording, udhaar approval with khata balance, customer khata history, shopkeeper khata summary and voice reminders; reliability/privacy guards; and a runnable evaluation runner with metrics. Checked-in pure and mocked-service tests cover these flows. Migrations `0001`–`0005` are applied; apply `0006_m4_media_and_substitutions.sql` (substitutions column and private voice-reply storage bucket) and `0007_khata_reminders.sql` (last-reminder timestamp and khata history index) before using those M4/M5 features live.
 
 ## Problem statement
 
@@ -46,7 +46,7 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 - **Short checkout, full transparency.** One or two WhatsApp messages capture the items, delivery address, payment preference and delivery time; the bot asks for everything missing in a single reply and confirms the order as soon as it is complete. The customer still confirms the itemised full total from the shopkeeper before packing. The shopkeeper sets the shop's own prices and delivery charge; no surprise platform fees or minimum-order rules are added. Substitutions are shown as a clear old → new list; nothing is silently assumed.
 - **Built for real kirana operations.** Loose quantities, items running out, substitutions and udhaar are part of the flow, not afterthoughts.
 - **Keeps neighbourhood orders local.** Customers order from their familiar kirana shop on its own WhatsApp number instead of being pushed onto a dark-store catalogue.
-- **Udhaar with a memory.** Every credit and repayment is an entry, so the khata shows a running balance. Friendly voice reminders for pending udhaar are a planned extension.
+- **Udhaar with a memory.** Every credit and repayment is an entry, so the khata shows a running balance and recent history. The shopkeeper can see who owes what at a glance and send friendly Bulbul voice reminders for pending udhaar, individually or in a small batch.
 
 ## How it works
 
@@ -55,7 +55,7 @@ The shop is already the store. SarvDukaan helps it take orders where customers a
 3. As soon as the items and required checkout details are complete, the order is confirmed and sent to the shopkeeper automatically — a typical order takes 1–2 customer messages. The customer's address and payment preference are saved for next time. The shopkeeper also gets a Bulbul voice-note summary of the new order in their language.
 4. The shopkeeper gets the items, delivery address, payment preference and delivery time, and replies by text, voice note or photo with availability, prices and the total, including any delivery charge.
 5. The customer sees an itemised bill (with payment and delivery details), hears the total read aloud as an OGG/Opus voice note, then confirms the total, rejects it (so the shopkeeper can re-enter it) or cancels. If an item is unavailable and the shopkeeper proposed a replacement, the bill shows a clear old → new substitution list that the customer confirms with the total.
-6. The shopkeeper marks the order delivered and records the payment (`delivered #REF`, `paid #REF`). For udhaar orders, the shopkeeper approves or rejects the credit before delivery (`approve #REF` / `reject #REF`); approved udhaar is added to the customer's khata and a later repayment clears the balance. A customer can ask for their khata balance, add more items while a confirmed order has not been priced yet, or place another order at any time, even while an earlier order is awaiting the shopkeeper or out for delivery.
+6. The shopkeeper marks the order delivered and records the payment (`delivered #REF`, `paid #REF`). For udhaar orders, the shopkeeper approves or rejects the credit before delivery (`approve #REF` / `reject #REF`); approved udhaar is added to the customer's khata and a later repayment clears the balance. A customer can ask for their khata balance or recent history (`mera khata history`), the shopkeeper can view the shop's khata summary and send voice reminders (`remind khata all` or `remind khata <phone suffix>`), add more items while a confirmed order has not been priced yet, or place another order at any time, even while an earlier order is awaiting the shopkeeper or out for delivery.
 
 ## Handling real-world cases
 
@@ -82,7 +82,9 @@ Kirana orders are messy. SarvDukaan handles the common surprises explicitly inst
 | Shopkeeper notification fails | The customer is told the order is saved but the shopkeeper notification did not go through, instead of being falsely told it was sent |
 | Someone floods the bot | More than 15 messages per minute from one phone are skipped before any model call; simple greetings and thanks are answered without a model call |
 | Customer wants udhaar | The udhaar order waits for the shopkeeper's approval; approved udhaar adds an entry to the khata, rejected udhaar asks the customer to choose COD or UPI, and `delivered`/`paid` commands record completion and repayment |
-| Customer asks for khata balance | A message like "mera khata kitna hai" gets the running balance (udhaar minus repayments), even while a draft is open, without calling the model |
+| Customer asks for khata balance | A message like "mera khata kitna hai" gets the running balance (udhaar minus repayments), even while a draft is open, without calling the model; "mera khata history" adds the latest 8 entries newest first |
+| Shopkeeper wants a khata report | "khata summary" (or "kitna udhaar baaki hai") lists customers with outstanding balances, total pending udhaar, the last reminder date and a reminder hint — computed locally, no model call |
+| Shopkeeper sends khata reminders | "remind khata all" or "remind khata <phone suffix>" sends each customer a voice reminder in their stored language with a text fallback; batches are capped at 5 per command, remaining customers are reported, unknown or ambiguous suffixes get a clear reply, and one failed send never stops the rest |
 | Shopkeeper sends a long reply | Long outbound messages are split into ordered WhatsApp-sized chunks; inbound text, media and model calls have hard caps and timeouts |
 | Customer sends a photo | Sarvam Vision reads the list in reading order and feeds the text into the same extraction step; a clear caption (for example address and payment) is combined with the list. Mixed attachments use the first image; unreadable photos get a localised retry prompt |
 | Customer or shopkeeper sends a voice note | Saaras v4 transcribes it in codemix mode with automatic language detection, then it follows the same order or pricing flow |
@@ -104,7 +106,7 @@ SarvDukaan is built around Sarvam's Indic speech and language stack. The core or
 | Understand and decide | **Sarvam 105B** (`sarvam-105b-conversations`) | Runs the order as a conversation: tool calls for the order state machine (`add_item`, `ask_clarify`, `set_qty`, `propose_substitute`, `confirm_total`, `record_udhaar`), resolves Indian units ("dedh kilo", "paav", "ek dozen", "do packet") and checks the arithmetic between item prices and total. |
 | Language switching | **Mayura** (translate, transliterate, language detect) | Translates model-generated clarifying questions into the customer's language and script when they arrive in another language, and transliterates Roman Hinglish replies to Devanagari before speech. Reply templates are localised in four languages; item names and numbers stay in structured fields and are never translated. |
 | Photo of a list | **Sarvam Vision** | Reads handwritten lists and mixed-script notes from WhatsApp photos (and shopkeeper price-note photos) into text blocks that feed the normal order and pricing extraction. Stretch: read an MRP label or bill photo for a price sanity check. |
-| Voice out | **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks order confirmations, new-order summaries to the shopkeeper and read-aloud bills (including totals and substitutions) in the recipient's language. OGG/Opus at 24 kHz so WhatsApp shows a real voice bubble; voice-note files are served through short-lived signed URLs from private Supabase Storage. |
+| Voice out | **Bulbul v4 Flash** (`bulbul:v4-flash`) | Speaks order confirmations, new-order summaries to the shopkeeper, read-aloud bills (including totals and substitutions) and khata reminders in the recipient's language. OGG/Opus at 24 kHz so WhatsApp shows a real voice bubble; voice-note files are served through short-lived signed URLs from private Supabase Storage. |
 | Call fallback (stretch) | **Sarvam Voice Agents (Samvaad)** | If the shopkeeper does not reply on WhatsApp within ~10 minutes, an AI voice agent calls in Hindi/Marathi, reads the order and captures availability/total by speech. |
 
 ### Implementation guidelines
@@ -187,6 +189,7 @@ sequenceDiagram
 - Item extraction and pricing parsing use strict JSON schemas and validation; low-confidence or invalid output triggers a clarifying question or a single retry instead of a guess (API/network errors are not retried). More than 25 extracted items raise a dedicated `OrderTooManyItemsError` that is never retried, and every customer extraction path replies with the friendly localised 25-item limit message.
 - Mayura translates model-generated clarifying questions (customer and shopkeeper) into the recipient's language/script when they do not already match it, falling back to a localised generic question if translation fails. For voice replies, Mayura transliterates Roman Hinglish text to Devanagari before TTS so it is pronounced naturally. The canonical order stays in structured JSON, so translation can never change item names or numbers.
 - Voice replies use Bulbul v4 Flash (`bulbul:v4-flash`) with per-language profiles, output OGG/Opus at 24 kHz and are hosted in the private `sarvdukaan-media` Supabase Storage bucket via one-hour signed URLs (`SUPABASE_MEDIA_BUCKET` overrides the bucket). Packaged reply messages attach the voice note to the text reply; any TTS, transliteration or storage failure logs a sanitized warning and sends the text reply without media. Set `VOICE_REPLIES_ENABLED=false` to keep replies text-only. Voice reply speech is capped at 1,200 characters (Bulbul accepts up to 2,500); inbound STT still uses the synchronous Saaras limit.
+- Khata reporting and reminders are deterministic and local, with no LLM calls. A customer history query shows the balance plus the latest 8 entries newest first (backed by the `khata_entries (customer_id, created_at desc)` index from migration 0007). In the shopkeeper flow, reminder commands are parsed first, then the shopkeeper khata summary, then pending-order pricing; the summary uses dedicated patterns that ignore pricing replies mentioning `udhaar` and `total`. The summary lists up to 20 customers with outstanding balances (largest first), the total pending amount and the last reminder date. Reminders are capped at 5 customers per command to stay inside the 60-second webhook budget, sent sequentially with per-target error isolation, voiced in each customer's stored language with silent text fallback, and `customers.last_khata_reminder_at` is updated only after a successful send. `remind khata all` picks customers who have never been reminded first, then the oldest reminders, so repeating the command reaches the remaining balances without re-sending to the previous batch.
 - A customer `status` question with no active order now looks up the customer's latest order in any status (for example a delivered order) and answers locally without calling the model; a draft also answers `status` locally.
 - Sarvam API errors are retried with exponential backoff on 429/5xx only; 4xx errors (invalid request, auth, exhausted credits) are surfaced immediately instead of being retried.
 
@@ -195,7 +198,7 @@ sequenceDiagram
 | Table | Main fields |
 |---|---|
 | shops | id, name, phone, language, delivery_charge |
-| customers | id, shop_id, phone, name, language, address, preferred_payment_mode, created_at |
+| customers | id, shop_id, phone, name, language, address, preferred_payment_mode, last_khata_reminder_at, created_at |
 | orders | id, shop_id, customer_id, status, delivery_charge, total, payment_mode, delivery_address, delivery_time, pending_questions, pricing_draft, delivered_at, payment_status, payment_recorded_at, udhaar_status, created_at, updated_at |
 | order_items | id, order_id, name, quantity, unit, unit_price, available, note, substitute, position |
 | khata_entries | id, customer_id, order_id, amount, type, note, created_at — unique order-linked `udhaar` and `payment` entries make retries idempotent |
@@ -211,7 +214,7 @@ Order status: `draft → confirmed → priced → accepted → delivered` (or `c
 - `delivered`: order handed over; `delivered_at` records when it was marked delivered and `payment_status` (`pending`, `paid` or `udhaar`) records the payment outcome.
 - `cancelled` / `expired`: dropped by the customer, the shopkeeper or a timeout.
 
-`orders.pending_questions` stores the clarifying questions the bot is still waiting on for item details and unresolved checkout clarifications, and `order_items.position` keeps the customer's item order. `orders.delivery_address`, `orders.payment_mode` and `orders.delivery_time` record how the customer wants that order delivered (delivery time defaults to ASAP when not stated). `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. `orders.udhaar_status` (`pending`, `approved` or `rejected`, only for `payment_mode = 'udhaar'`) tracks credit approval before delivery, and `payment_recorded_at` records when payment or khata settlement was recorded. `customers.address` and `customers.preferred_payment_mode` save the latest address and payment preference for repeat orders; they are updated only on confirmation or an address/payment-only first message. `customers.language` and `shops.language` default to `hi-Latn-IN`, with `hi-IN` kept for Devanagari Hindi. Short order references are derived from the order id, not stored separately. `conversation_locks` holds per-phone leases with RLS enabled and execute-only RPC access for the server role. Inbound voice notes and photos are not stored in the database; only the resulting transcript or extracted list text enters the normal order fields. `order_items.substitute` stores a shopkeeper-proposed replacement for an unavailable item. Outbound voice replies are written to the private `sarvdukaan-media` Storage bucket (created by migration 0006) with random object paths and shared through short-lived signed URLs; they contain no phone numbers or message metadata in the path. `webhook_events.payload` stores only allowlisted Twilio metadata (message SID, type, segment/media counts and similar), never the message body, profile name, phone numbers or media URLs.
+`orders.pending_questions` stores the clarifying questions the bot is still waiting on for item details and unresolved checkout clarifications, and `order_items.position` keeps the customer's item order. `orders.delivery_address`, `orders.payment_mode` and `orders.delivery_time` record how the customer wants that order delivered (delivery time defaults to ASAP when not stated). `orders.pricing_draft` stores a partial shopkeeper pricing reply (availability, item prices, delivery charge or total so far) while follow-up details are pending; it is cleared once the order is priced. `orders.udhaar_status` (`pending`, `approved` or `rejected`, only for `payment_mode = 'udhaar'`) tracks credit approval before delivery, and `payment_recorded_at` records when payment or khata settlement was recorded. `customers.address` and `customers.preferred_payment_mode` save the latest address and payment preference for repeat orders; they are updated only on confirmation or an address/payment-only first message. `customers.language` and `shops.language` default to `hi-Latn-IN`, with `hi-IN` kept for Devanagari Hindi. `customers.last_khata_reminder_at` records when the shopkeeper last sent a khata reminder (migration 0007), and the `khata_entries (customer_id, created_at desc)` index from the same migration backs recent-history queries. Short order references are derived from the order id, not stored separately. `conversation_locks` holds per-phone leases with RLS enabled and execute-only RPC access for the server role. Inbound voice notes and photos are not stored in the database; only the resulting transcript or extracted list text enters the normal order fields. `order_items.substitute` stores a shopkeeper-proposed replacement for an unavailable item. Outbound voice replies are written to the private `sarvdukaan-media` Storage bucket (created by migration 0006) with random object paths and shared through short-lived signed URLs; they contain no phone numbers or message metadata in the path. `webhook_events.payload` stores only allowlisted Twilio metadata (message SID, type, segment/media counts and similar), never the message body, profile name, phone numbers or media URLs.
 
 Khata balance for a customer = sum of `udhaar` entries − sum of `payment` entries. `khata_entries.type` is either `udhaar` (credit given) or `payment` (money returned), so partial repayments are tracked accurately. Approving an udhaar order posts the charge once (`khata_entries_order_udhaar_unique`), and recording payment against it posts the repayment once (`khata_entries_order_payment_unique`).
 
@@ -296,7 +299,8 @@ sarvdukaan/
 │     ├─ 0003_checkout_details.sql     # Saved address/payment + order delivery details
 │     ├─ 0004_reliability.sql          # Per-phone conversation lock + webhook rate-limit index
 │     ├─ 0005_order_completion.sql     # Delivery/payment/udhaar fields, khata idempotency, language + PII cleanup
-│     └─ 0006_m4_media_and_substitutions.sql # order_items.substitute + private voice-reply Storage bucket
+│     ├─ 0006_m4_media_and_substitutions.sql # order_items.substitute + private voice-reply Storage bucket
+│     └─ 0007_khata_reminders.sql      # customers.last_khata_reminder_at + khata history index
 ├─ tests/                              # Checked-in pure + mocked-service tests (`pnpm test`)
 ├─ evals/                              # Evaluation dataset, metric definitions + runnable runner (`pnpm eval`)
 ├─ public/
@@ -322,7 +326,7 @@ Prerequisites: Node.js 22+, pnpm 10+.
 
    Never commit `.env` or `.env.local`.
 
-3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql`, `0002_pricing_draft.sql`, `0003_checkout_details.sql`, `0004_reliability.sql`, `0005_order_completion.sql`, then `0006_m4_media_and_substitutions.sql` — to your Supabase project (SQL editor or Supabase CLI). Migration `0006` adds `order_items.substitute` and creates the private `sarvdukaan-media` Storage bucket used by voice replies and substitutions.
+3. Apply the database migrations in order — `supabase/migrations/0001_init_schema.sql`, `0002_pricing_draft.sql`, `0003_checkout_details.sql`, `0004_reliability.sql`, `0005_order_completion.sql`, `0006_m4_media_and_substitutions.sql`, then `0007_khata_reminders.sql` — to your Supabase project (SQL editor or Supabase CLI). Migration `0006` adds `order_items.substitute` and creates the private `sarvdukaan-media` Storage bucket used by voice replies and substitutions; migration `0007` adds `customers.last_khata_reminder_at` and the khata history index used by shopkeeper khata summaries and voice reminders.
 
 4. Start the development server:
 
@@ -395,6 +399,9 @@ Test checklist:
 - More than 25 items in one message → friendly 25-item limit reply (not a generic technical error)
 - `status` after delivery → latest order status returned without calling the model
 - Udhaar approved/rejected by the shopkeeper; approved udhaar adds to khata, balance query shows the amount, and a repayment clears it
+- Customer khata history → balance plus the latest 8 entries newest first without calling the model
+- Shopkeeper `khata summary` → outstanding balances, total pending udhaar and last reminder date, without calling the model
+- Shopkeeper `remind khata all` / `remind khata <phone suffix>` → localised voice reminder per customer with text fallback, reminder timestamp recorded, batch capped at 5 with repeated `all` reaching the rest, failures isolated, unknown/ambiguous suffixes handled
 - Shopkeeper `delivered #REF` and `paid #REF` commands update the order; repeated commands are idempotent
 - Adding items to a confirmed order merges quantities and updates checkout; explicit "new order" starts a fresh order
 - Vague item names or absurd quantities are clarified locally instead of confirmed; foreign-language model questions are localised
@@ -429,7 +436,7 @@ The live runner reports: extraction exact match (item name, normalised quantity 
 3. Shopkeeper receives the order in their language with a Bulbul voice summary, marks one item unavailable with a substitute and replies with the total including delivery charge.
 4. Customer sees the revised list with the old → new substitution and full total, hears it read aloud in a Bulbul voice note, and confirms.
 5. Shopkeeper marks the order delivered on udhaar; customer receives a receipt, their khata balance and a voice reply.
-6. Optional: a photo of a handwritten list and a Marathi voice reminder for the udhaar (voice reminders are a planned extension).
+6. Optional: a photo of a handwritten list, `mera khata history` from the customer, and a shopkeeper `khata summary` / `remind khata all` voice reminder for pending udhaar.
 
 ## Roadmap
 
@@ -452,7 +459,7 @@ The live runner reports: extraction exact match (item name, normalised quantity 
 - [x] Voice replies (Bulbul v4 Flash, OGG/Opus)
 - [x] Shopkeeper voice-note replies
 - [x] Read-aloud total before confirmation
-- [ ] Khata voice reminders
+- [x] Khata history, shopkeeper khata summary and voice reminders (Bulbul)
 - [ ] Samvaad voice call fallback for unresponsive shopkeeper (stretch)
 - [x] Sarvam evaluation set (20 seed orders) with metrics and runnable runner (`pnpm eval`)
 - [ ] Record voice-transcript subset (Saaras codemix vs default)
@@ -464,7 +471,8 @@ The live runner reports: extraction exact match (item name, normalised quantity 
 
 - One shop only (the schema is ready for multiple)
 - Prices are entered by the shopkeeper; there is no product and price catalogue yet
-- Customer and shopkeeper voice-note inputs are supported (Saaras v4, codemix mode, automatic language detection), and replies include Bulbul OGG/Opus voice notes on confirmations, new-order notifications and bills. Khata voice reminders and the Samvaad call fallback are planned extensions, not built yet
+- Customer and shopkeeper voice-note inputs are supported (Saaras v4, codemix mode, automatic language detection), and replies include Bulbul OGG/Opus voice notes on confirmations, new-order notifications, bills and khata reminders. The Samvaad call fallback is a planned extension, not built yet
+- Khata reminders are triggered manually by the shopkeeper with `remind khata all` or `remind khata <phone suffix>`; there is no scheduled/automatic reminder job. Batches send to at most 5 customers per command (repeat `remind khata all` for the rest), the summary lists up to 20 accounts, and migration `0007_khata_reminders.sql` must be applied for the summary and last-reminder timestamp to work live
 - Photo orders use Sarvam Vision on image attachments (JPG/PNG/WebP, in-memory, 30-second budget); PDFs, video and other files get a friendly unsupported reply. Handwriting recognition can make mistakes, so the extracted list is shown for confirmation
 - Substitutions are shopkeeper-proposed replacement names shown old → new on the bill; there is no catalogue to validate replacement products or prices, and the shopkeeper's stated total stays authoritative
 - Voice replies need migration `0006` (private `sarvdukaan-media` bucket) and a short-lived signed URL; if TTS, transliteration or storage fails the reply falls back to text. Voice replies are only attached to selected messages (confirmations, shopkeeper new-order summaries and bills) to balance cost and latency
@@ -479,7 +487,7 @@ The live runner reports: extraction exact match (item name, normalised quantity 
 
 ## Future plans
 
-Multiple shops, a shopkeeper dashboard, UPI payments, a product and price catalogue for faster billing, khata payment reminders, voice-agent call fallbacks for shops that prefer phone calls, and all 22 Indian languages plus English supported by Saaras.
+Multiple shops, a shopkeeper dashboard, UPI payments, a product and price catalogue for faster billing, scheduled/automatic khata reminders, voice-agent call fallbacks for shops that prefer phone calls, and all 22 Indian languages plus English supported by Saaras.
 
 ## Author
 

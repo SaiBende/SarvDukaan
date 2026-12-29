@@ -27,7 +27,7 @@ const illustratedFeatures = [
     tag: "Udhaar, remembered",
     title: "A khata with a memory",
     description:
-      "Every credit and repayment is an entry with a running balance, so the khata stays clear and the customer can check it any time. Voice reminders are a planned extension.",
+      "Every credit and repayment is an entry with a running balance. Customers can check their balance or recent history any time, and the shopkeeper can see who owes what and send voice reminders with a single command.",
     illustration: KhataIllustration,
   },
 ];

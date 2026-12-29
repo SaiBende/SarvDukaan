@@ -399,13 +399,14 @@ export function parseShopkeeperCommand(text: string): ShopkeeperCommand | null {
 }
 
 const KHATA_QUERY_WORDS =
-  "kitna|kitne|kitni|balance|baki|baaki|bakaya|due|dikhao|dikha|batao|bata|bataiye|show|check|total|open|pending|kya";
+  "kitna|kitne|kitni|balance|baki|baaki|bakaya|due|dikhao|dikha|batao|bata|bataiye|show|check|total|open|pending|kya|summary|report|list|details|detail|statement|history|entries|entry|ledger|records|record|hisaab|hisab|vivran|transactions|outstanding";
 const KHATA_QUERY_WORDS_DEVA =
-  "कितन|किती|बाकी|बकाया|शिल्लक|बताइए|बताओ|बतावा|दिखाइए|दिखाओ";
+  "कितन|किती|बाकी|बकाया|शिल्लक|बताइए|बताओ|बतावा|दिखाइए|दिखाओ|विवरण|हिसाब|हिशोब|यादी|तपशील|माहिती|नोंद|नोंदी|लिस्ट|डिटेल|जानकारी|एकूण";
 
 const KHATA_INTENT_PATTERNS = [
   // Bare "khata?" or "mera khata batao".
   /^(?:(?:mera|meri|my)\s+)?(?:khata|khatha|khatabook)(?:\s+(?:hai|batao|bata|dikhao|check|please|pls))?\s*[?.!]?$/i,
+  /^(?:(?:mera|meri|my)\s+)?(?:udhaar|udhar)\s+(?:khata|khatha)\s*[?.!]?$/i,
   new RegExp(
     `\\b(?:khata|khatha|khatabook|udhaar|udhar)\\b.{0,28}\\b(?:${KHATA_QUERY_WORDS})\\b`,
     "i",
@@ -417,11 +418,11 @@ const KHATA_INTENT_PATTERNS = [
   /\b(?:udhaar|udhar)\b.{0,24}\b(?:kitna|kitne|kitni|balance|baki|baaki|bakaya|due|total)\b/i,
   /^(?:(?:mera|meri|my)\s+)?(?:udhaar|udhar)(?:\s+(?:kitna|kitne|balance|baki|baaki))?\s*[?.!]?$/i,
   new RegExp(
-    `(?:खाता|खाते|खातं|बकाया|उधारी|उधार).{0,20}(?:${KHATA_QUERY_WORDS_DEVA})`,
+    `(?:खाता|खाते|खातं|खात्या|बकाया|उधारी|उधार).{0,20}(?:${KHATA_QUERY_WORDS_DEVA})`,
     "u",
   ),
   new RegExp(
-    `(?:${KHATA_QUERY_WORDS_DEVA}).{0,20}(?:खाता|खाते|खातं|उधारी|उधार)`,
+    `(?:${KHATA_QUERY_WORDS_DEVA}).{0,20}(?:खाता|खाते|खातं|खात्या|उधारी|उधार)`,
     "u",
   ),
 ];
@@ -437,7 +438,7 @@ export function isKhataIntent(text: string): boolean {
 }
 
 const EXPLICIT_KHATA_QUERY_RE = new RegExp(
-  `\\b(?:kitna|kitne|kitni|balance|baki|baaki|bakaya|due|dikhao|dikha|batao|bata|bataiye|show|check|total)\\b|(?:कितन|किती|बाकी|बकाया|शिल्लक|बताइए|बताओ|बतावा|दिखाइए|दिखाओ)`,
+  `\\b(?:kitna|kitne|kitni|balance|baki|baaki|bakaya|due|dikhao|dikha|batao|bata|bataiye|show|check|total|summary|report|list|details|detail|statement|history|entries|entry|ledger|records|record|hisaab|hisab|vivran|transactions|outstanding)\\b|(?:कितन|किती|बाकी|बकाया|शिल्लक|बताइए|बताओ|बतावा|दिखाइए|दिखाओ|विवरण|हिसाब|हिशोब|यादी|तपशील|माहिती|नोंद|नोंदी|लिस्ट|डिटेल|जानकारी|एकूण)`,
   "iu",
 );
 
@@ -449,6 +450,128 @@ export function isKhataBalanceQuery(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 120) return false;
   return isKhataIntent(trimmed) && EXPLICIT_KHATA_QUERY_RE.test(trimmed);
+}
+
+const KHATA_HISTORY_WORDS =
+  "history|details|detail|list|statement|entries|entry|ledger|records|record|hisaab|hisab|vivran|transactions";
+const KHATA_HISTORY_WORDS_DEVA =
+  "विवरण|हिसाब|हिशोब|यादी|तपशील|माहिती|नोंद|नोंदी|लिस्ट|डिटेल|जानकारी";
+
+const KHATA_HISTORY_PATTERNS = [
+  new RegExp(
+    `\\b(?:khata|khatha|khatabook|udhaar|udhar)\\b.{0,24}\\b(?:${KHATA_HISTORY_WORDS})\\b`,
+    "i",
+  ),
+  new RegExp(
+    `\\b(?:${KHATA_HISTORY_WORDS})\\b.{0,24}\\b(?:khata|khatha|khatabook|udhaar|udhar)\\b`,
+    "i",
+  ),
+  new RegExp(
+    `(?:खाता|खाते|खातं|खात्या|उधारी|उधार).{0,20}(?:${KHATA_HISTORY_WORDS_DEVA})`,
+    "u",
+  ),
+  new RegExp(
+    `(?:${KHATA_HISTORY_WORDS_DEVA}).{0,20}(?:खाता|खाते|खातं|खात्या|उधारी|उधार)`,
+    "u",
+  ),
+];
+
+/**
+ * True when a customer wants their recent khata entries (credits and
+ * repayments) rather than just the outstanding balance.
+ */
+export function isKhataHistoryIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  return KHATA_HISTORY_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+const SHOP_KHATA_QUERY_WORDS =
+  "summary|report|list|details|detail|statement|history|entries|entry|ledger|records|record|hisaab|hisab|vivran|transactions|dikhao|dikha|batao|bata|bataiye|kitna|kitne|kitni|kis\\s+kis|kaun\\s+kaun|balance|baki|baaki|bakaya|due|outstanding|sabka|sabki|sabhi|sabko|everyone|everybody";
+const SHOP_KHATA_QUERY_WORDS_DEVA =
+  "सारांश|रिपोर्ट|लिस्ट|विवरण|हिसाब|हिशोब|यादी|तपशील|माहिती|नोंद|नोंदी|डिटेल|जानकारी|कितन|किती|बाकी|बकाया|शिल्लक|बताओ|बताइए|बतावा|दिखाओ|दिखाइए|सभी|सबका|सबकी";
+const SHOP_KHATA_LEDGER_WORD =
+  "(?:\\b(?:khata|khatha|khatabook|udhaar|udhar)\\b|खाता|खाते|खातं|खात्या|उधारी|उधार)";
+
+const SHOP_KHATA_SUMMARY_PATTERNS = [
+  // Bare "khata?" / "udhaar" or with a short polite verb.
+  /^(?:(?:mera|meri|my|shop|dukaan|dukan)\s+)?(?:khata|khatha|khatabook|udhaar|udhar)(?:\s+(?:hai|batao|bata|dikhao|check|please|pls))?\s*[?.!]?$/i,
+  new RegExp(
+    `${SHOP_KHATA_LEDGER_WORD}.{0,28}\\b(?:${SHOP_KHATA_QUERY_WORDS})\\b`,
+    "i",
+  ),
+  new RegExp(
+    `\\b(?:${SHOP_KHATA_QUERY_WORDS})\\b.{0,28}${SHOP_KHATA_LEDGER_WORD}`,
+    "i",
+  ),
+  new RegExp(
+    `${SHOP_KHATA_LEDGER_WORD}.{0,20}(?:${SHOP_KHATA_QUERY_WORDS_DEVA})`,
+    "u",
+  ),
+  new RegExp(
+    `(?:${SHOP_KHATA_QUERY_WORDS_DEVA}).{0,20}${SHOP_KHATA_LEDGER_WORD}`,
+    "u",
+  ),
+  /^(?:मेरा\s+)?(?:खाता|खाते|खातं|खात्या|उधारी|उधार)\s*(?:बताओ|दिखाओ|कितना|किती)?\s*[?।.!]?$/u,
+];
+
+/**
+ * True when a shopkeeper is asking for the shop-wide khata report (outstanding
+ * balances per customer). Deliberately narrower than `isKhataIntent` so
+ * pricing replies that mention udhaar and a total (for example "udhaar nahi,
+ * total 170") are never mistaken for a report request.
+ */
+export function isShopkeeperKhataSummaryIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 160) return false;
+  return SHOP_KHATA_SUMMARY_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+export interface KhataReminderCommand {
+  /** Remind every customer with an outstanding balance (batched). */
+  all: boolean;
+  /** Phone digits (4-10) identifying one customer, or null when not targeted. */
+  phoneSuffix: string | null;
+}
+
+const KHATA_REMINDER_WORD_RE =
+  /(?:remind(?:er)?|yaad\s+dil\w*|रिमाइंडर|याद\s+दिला\w*|आठवण)/iu;
+const KHATA_REMINDER_LEDGER_RE =
+  /(?:\b(?:khata|khatha|khatabook|udhaar|udhar)\b|खाता|खाते|खातं|खात्या|उधारी|उधार)/iu;
+const KHATA_REMINDER_ALL_RE =
+  /\b(?:all|everyone|everybody|sabko|sab\s*ko|sabhi|sab|sare|saare|all\s+customers|sabhi\s+customers)\b|सभी|सबको|सर्व|सगळ्यां/iu;
+
+/**
+ * Parses shopkeeper khata reminder commands such as "remind khata all",
+ * "khata reminder 9876543210" or "udhaar yaad dilao sabko". A reminder command
+ * always names khata/udhaar plus a reminder verb, so pricing replies and
+ * delivery/payment commands are not matched.
+ */
+export function parseKhataReminderCommand(
+  text: string,
+): KhataReminderCommand | null {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 160) return null;
+  if (
+    !KHATA_REMINDER_WORD_RE.test(trimmed) ||
+    !KHATA_REMINDER_LEDGER_RE.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const all = KHATA_REMINDER_ALL_RE.test(trimmed);
+  const compact = trimmed.replace(/[\s\-().]/g, "");
+  let phoneSuffix: string | null = null;
+  const match = /\d{4,15}/.exec(compact);
+  if (match) {
+    let digits = match[0];
+    if (digits.length > 10) digits = digits.slice(-10);
+    phoneSuffix = digits;
+  }
+
+  // A specific phone target wins if both an "all" word and digits appear.
+  if (phoneSuffix) return { all: false, phoneSuffix };
+  return { all, phoneSuffix: null };
 }
 
 export interface ExistingOrderItemForMerge {

@@ -68,6 +68,7 @@ export async function ensureCustomer(_db, input) {
       language: input.language ?? "hi-Latn-IN",
       address: null,
       preferred_payment_mode: null,
+      last_khata_reminder_at: null,
       created_at: "t",
       updated_at: "t",
     };
@@ -391,7 +392,7 @@ function insertKhataEntry(_db, input, type) {
     amount,
     type,
     note: input.note ?? null,
-    createdAt: "t",
+    createdAt: new Date(nowMs() + entries.length * 60_000).toISOString(),
   });
   return { inserted: true };
 }
@@ -418,6 +419,63 @@ export async function getKhataBalance(_db, customerId) {
 export async function deleteKhataEntriesForOrder(_db, orderId) {
   const s = state();
   s.khataEntries = khataEntries().filter((entry) => entry.orderId !== orderId);
+}
+
+export async function listRecentKhataEntries(_db, customerId, limit = 10) {
+  return khataEntries()
+    .filter((entry) => entry.customerId === customerId)
+    .slice()
+    .reverse()
+    .slice(0, Math.max(1, limit))
+    .map((entry) => ({ ...entry }));
+}
+
+export async function getShopKhataSummary(_db, shopId) {
+  const s = state();
+  const accounts = [];
+  let totalOutstanding = 0;
+
+  for (const customer of s.customers.filter((row) => row.shop_id === shopId)) {
+    const entries = khataEntries().filter(
+      (entry) => entry.customerId === customer.id,
+    );
+    const balance =
+      Math.round(
+        entries.reduce(
+          (total, entry) =>
+            entry.type === "udhaar"
+              ? total + entry.amount
+              : total - entry.amount,
+          0,
+        ) * 100,
+      ) / 100;
+    if (balance <= 0) continue;
+    accounts.push({
+      customerId: customer.id,
+      name: customer.name ?? null,
+      phone: customer.phone,
+      language: customer.language,
+      balance,
+      entryCount: entries.length,
+      lastActivityAt: entries.at(-1)?.createdAt ?? null,
+      lastRemindedAt: customer.last_khata_reminder_at ?? null,
+    });
+    totalOutstanding += balance;
+  }
+
+  accounts.sort(
+    (a, b) => b.balance - a.balance || a.customerId.localeCompare(b.customerId),
+  );
+  return {
+    accounts,
+    totalOutstanding: Math.round(totalOutstanding * 100) / 100,
+  };
+}
+
+export async function markCustomerKhataReminded(_db, customerId) {
+  const customer = state().customers.find((row) => row.id === customerId);
+  if (!customer) return;
+  customer.last_khata_reminder_at = new Date(nowMs()).toISOString();
 }
 
 export async function findOrdersForShopCommands(_db, shopId) {

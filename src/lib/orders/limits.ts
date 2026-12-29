@@ -25,3 +25,9 @@ export const MAX_TTS_CALL_MS = 15_000;
 export const MAX_VISION_PARSE_MS = 30_000;
 export const MAX_STORAGE_CALL_MS = 10_000;
 export const MAX_TTS_TEXT_LENGTH = 1200;
+/** Recent entries shown in a customer khata history reply. */
+export const MAX_KHATA_HISTORY_ENTRIES = 8;
+/** Customer balances listed in one shopkeeper khata summary reply. */
+export const MAX_SHOP_KHATA_ACCOUNTS = 20;
+/** Voice reminders sent per shopkeeper command to stay inside the 60s webhook budget. */
+export const MAX_KHATA_REMINDERS_PER_BATCH = 5;

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { withTimeout } from "@/lib/async";
-import { calculateKhataBalance } from "@/lib/orders/khata";
+import { calculateKhataBalance, formatKhataDate } from "@/lib/orders/khata";
 import {
   MAX_INBOUND_MEDIA,
   MAX_INBOUND_TEXT_LENGTH,
@@ -18,14 +18,24 @@ import {
   findItemIssues,
   isExplicitNewOrderIntent,
   isKhataBalanceQuery,
+  isKhataHistoryIntent,
   isKhataIntent,
+  isShopkeeperKhataSummaryIntent,
   mergeAddedOrderItems,
   orderRef,
+  parseKhataReminderCommand,
   parseShopkeeperCommand,
 } from "@/lib/orders/guards";
 import {
   buildItemGuardQuestions,
   buildKhataBalanceReply,
+  buildKhataHistoryReply,
+  buildKhataReminderAllClearReply,
+  buildKhataReminderAmbiguousReply,
+  buildKhataReminderMessage,
+  buildKhataReminderNoPendingForPhoneReply,
+  buildKhataReminderResultReply,
+  buildKhataReminderUsageReply,
   buildOrderDeliveredReply,
   buildOrderItemsAddedReply,
   buildOrderTooManyItemsReply,
@@ -35,6 +45,7 @@ import {
   buildPricedBillSpeech,
   buildShopkeeperPhotoExtractionFailedReply,
   buildShopkeeperTotalAcceptedMessage,
+  buildShopKhataSummaryReply,
   buildShopUdhaarApprovedAck,
   buildShopUdhaarPendingAsk,
   buildShopUdhaarRejectedAck,
@@ -273,6 +284,8 @@ test("guards: khata intent, explicit new-order intent and item issues", () => {
     assert.equal(isKhataIntent(text), false, text);
   }
   assert.equal(isKhataBalanceQuery("mera khata kitna hai"), true);
+  assert.equal(isKhataBalanceQuery("khata summary"), true);
+  assert.equal(isKhataBalanceQuery("khata history"), true);
   assert.equal(isKhataBalanceQuery("khata"), false);
   assert.equal(isKhataBalanceQuery("udhaar"), false);
   assert.equal(isKhataBalanceQuery("2 kg atta khata pe"), false);
@@ -489,6 +502,218 @@ test("khata balance: udhaar minus payments, rounded to paise", () => {
     ]),
     169.75,
   );
+});
+
+test("khata guards: history, shopkeeper summary and reminder commands", () => {
+  for (const text of [
+    "mera khata history",
+    "khata statement dikhao",
+    "khata ki entries batao",
+    "mera udhaar hisaab",
+    "khata details",
+    "मेरा खाता विवरण",
+    "माझे खाते तपशील",
+  ]) {
+    assert.equal(isKhataHistoryIntent(text), true, text);
+  }
+  for (const text of [
+    "mera khata kitna hai",
+    "khata",
+    "2 kg atta khata pe",
+    "",
+    "x".repeat(121),
+  ]) {
+    assert.equal(isKhataHistoryIntent(text), false, text);
+  }
+
+  for (const text of [
+    "khata",
+    "khata summary",
+    "khata report please",
+    "khata list dikhao",
+    "kitna udhaar baaki hai",
+    "sabka khata batao",
+    "udhaar hisaab",
+    "खाता सारांश",
+    "कितना उधार बाकी है",
+  ]) {
+    assert.equal(isShopkeeperKhataSummaryIntent(text), true, text);
+  }
+  for (const text of [
+    "Sab hai, total 170",
+    "Sab hai, udhaar nahi, total 170",
+    "udhaar wala hai, total 170",
+    "khata book 50, total 170",
+    "delivery 20, total 170",
+    "2 kg atta aur 1 Parle-G",
+    "",
+    "x".repeat(161),
+  ]) {
+    assert.equal(isShopkeeperKhataSummaryIntent(text), false, text);
+  }
+
+  assert.deepEqual(parseKhataReminderCommand("remind khata all"), {
+    all: true,
+    phoneSuffix: null,
+  });
+  assert.deepEqual(parseKhataReminderCommand("khata reminder 9876543210"), {
+    all: false,
+    phoneSuffix: "9876543210",
+  });
+  assert.deepEqual(parseKhataReminderCommand("remind khata 3210"), {
+    all: false,
+    phoneSuffix: "3210",
+  });
+  assert.deepEqual(parseKhataReminderCommand("remind khata +91 98765 43210"), {
+    all: false,
+    phoneSuffix: "9876543210",
+  });
+  assert.deepEqual(parseKhataReminderCommand("remind khata 919876543210"), {
+    all: false,
+    phoneSuffix: "9876543210",
+  });
+  // A 10-digit number starting with 91 must not lose its leading "91".
+  assert.deepEqual(parseKhataReminderCommand("remind khata 9123456789"), {
+    all: false,
+    phoneSuffix: "9123456789",
+  });
+  assert.deepEqual(parseKhataReminderCommand("udhaar yaad dilao sabko"), {
+    all: true,
+    phoneSuffix: null,
+  });
+  assert.deepEqual(parseKhataReminderCommand("remind khata"), {
+    all: false,
+    phoneSuffix: null,
+  });
+  assert.deepEqual(parseKhataReminderCommand("उधार रिमाइंडर 3210"), {
+    all: false,
+    phoneSuffix: "3210",
+  });
+
+  for (const text of [
+    "khata summary",
+    "khata yaad hai",
+    "Sab hai, total 170",
+    "remind me later",
+    "",
+    "x".repeat(161),
+  ]) {
+    assert.equal(parseKhataReminderCommand(text), null, text);
+  }
+});
+
+test("khata builders: history, shop summary and reminders cover all languages", () => {
+  assert.equal(formatKhataDate("2026-12-29T20:00:00.000Z"), "30 Dec");
+  assert.equal(formatKhataDate("2026-12-30T05:00:00.000Z"), "30 Dec");
+  assert.equal(formatKhataDate(null), "");
+  assert.equal(formatKhataDate("not-a-date"), "");
+
+  const entries = [
+    {
+      type: "payment",
+      amount: 50,
+      orderId: null,
+      createdAt: "2026-12-29T10:00:00.000Z",
+    },
+    {
+      type: "udhaar",
+      amount: 170,
+      orderId: "order-ABCDEF",
+      createdAt: "2026-12-28T10:00:00.000Z",
+    },
+  ];
+
+  for (const language of LANGUAGES) {
+    const replies = [
+      buildKhataHistoryReply({ balance: 120, entries, language }),
+      buildKhataHistoryReply({ balance: 0, entries: [], language }),
+      buildKhataHistoryReply({
+        balance: 120,
+        entries,
+        hasMore: true,
+        language,
+      }),
+      buildShopKhataSummaryReply({
+        totalOutstanding: 320,
+        accounts: [
+          {
+            name: "Ravi",
+            phone: "+919876543210",
+            balance: 170,
+            lastRemindedAt: "2026-12-28T10:00:00.000Z",
+          },
+          { name: null, phone: "+919812345678", balance: 150 },
+        ],
+        totalAccounts: 4,
+        language,
+      }),
+      buildShopKhataSummaryReply({
+        totalOutstanding: 0,
+        accounts: [],
+        language,
+      }),
+      buildKhataReminderMessage({
+        name: "Ravi",
+        balance: 170,
+        shopName: "Test Kirana",
+        language,
+      }),
+      buildKhataReminderMessage({
+        name: null,
+        balance: 170,
+        shopName: "Test Kirana",
+        language,
+      }),
+      buildKhataReminderResultReply({
+        sent: [{ name: "Ravi", phone: "+919876543210", balance: 170 }],
+        failed: 1,
+        remaining: 2,
+        language,
+      }),
+      buildKhataReminderResultReply({
+        sent: [],
+        failed: 0,
+        remaining: 0,
+        language,
+      }),
+      buildKhataReminderUsageReply(language),
+      buildKhataReminderNoPendingForPhoneReply(language),
+      buildKhataReminderAmbiguousReply(language),
+      buildKhataReminderAllClearReply(language),
+    ];
+    for (const reply of replies) {
+      assert.ok(typeof reply === "string" && reply.length > 0, `${language}: empty reply`);
+      assert.doesNotMatch(
+        reply,
+        /\{[a-zA-Z]+\}/,
+        `${language}: unreplaced placeholder in ${reply}`,
+      );
+    }
+
+    const history = replies[0];
+    assert.match(history, /120/);
+    assert.match(history, /170/);
+    assert.match(history, /50/);
+    assert.match(history, /ABCDEF/);
+    assert.match(history, /29 Dec/);
+    assert.match(replies[2], /\.\.\.|…/);
+
+    const summary = replies[3];
+    assert.match(summary, /320/);
+    assert.match(summary, /Ravi/);
+    assert.match(summary, /\+919876543210/);
+    assert.match(summary, /170/);
+    assert.match(summary, /28 Dec/);
+    assert.match(summary, /\+919812345678/);
+    assert.match(summary, /2/);
+
+    assert.match(replies[5], /Ravi/);
+    assert.match(replies[5], /Test Kirana/);
+    assert.match(replies[5], /170/);
+    assert.match(replies[7], /Ravi/);
+    assert.match(replies[7], /\+919876543210/);
+    assert.match(replies[7], /170/);
+  }
 });
 
 test("schemas: more than 25 items throws a user-facing order limit error", () => {

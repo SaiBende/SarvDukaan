@@ -12,11 +12,17 @@ process.env.SUPABASE_SECRET_KEY = "test-secret";
 
 const { processInboundWhatsAppMessage } = await import("@/lib/orders/service");
 const { orderRef } = await import("@/lib/orders/guards");
-const { MAX_INBOUND_TEXT_LENGTH } = await import("@/lib/orders/limits");
+const { MAX_INBOUND_TEXT_LENGTH, MAX_KHATA_REMINDERS_PER_BATCH } = await import(
+  "@/lib/orders/limits"
+);
 const { OrderTooManyItemsError } = await import("@/lib/orders/schemas");
 
 const CUSTOMER = "whatsapp:+919876543210";
 const CUSTOMER_E164 = "+919876543210";
+const OTHER = "whatsapp:+919812345678";
+const OTHER_E164 = "+919812345678";
+const THIRD = "whatsapp:+919900003210";
+const THIRD_E164 = "+919900003210";
 const SHOPKEEPER = "whatsapp:+919900000001";
 const SHOPKEEPER_E164 = "+919900000001";
 
@@ -172,6 +178,47 @@ function lastCustomer(state) {
 
 function lastShop(state) {
   return shopMessages(state).at(-1) ?? "";
+}
+
+function messagesTo(state, phone) {
+  return state.sent.filter((message) => message.to === phone);
+}
+
+// Creates a customer through a real khata query, then seeds khata entries.
+async function seedKhataCustomer({
+  from = CUSTOMER,
+  phone = CUSTOMER_E164,
+  profileName = "Ravi",
+  body = "mera khata kitna hai",
+  entries = [],
+} = {}) {
+  const state = await send({ from, profileName, body });
+  const customer = state.customers.find((row) => row.phone === phone);
+  assert.ok(customer, `customer ${phone} was not created`);
+  for (const entry of entries) {
+    state.khataEntries.push({
+      id: `khata-seed-${state.khataEntries.length + 1}-${phone}`,
+      customerId: customer.id,
+      orderId: entry.orderId ?? null,
+      amount: entry.amount,
+      type: entry.type,
+      note: entry.note ?? null,
+      createdAt:
+        entry.createdAt ??
+        new Date(state.nowMs + state.khataEntries.length * 60_000).toISOString(),
+    });
+  }
+  return customer;
+}
+
+function clearOutbound(state) {
+  state.sent.length = 0;
+  state.extractionCalls.length = 0;
+  state.pricingCalls.length = 0;
+  state.ttsCalls.length = 0;
+  state.translateCalls.length = 0;
+  state.transliterateCalls.length = 0;
+  state.uploadCalls.length = 0;
 }
 
 async function orderToAccepted({ paymentMode = "cash", extraExtractions = [], extraPricing = [] } = {}) {
@@ -901,5 +948,361 @@ test("service scenarios", async (t) => {
     state = await send({ body: "haan" });
     assert.equal(state.orders[0].status, "accepted");
     assert.equal(state.orders[0].items[0].substitute, "Britannia atta");
+  });
+
+  await t.test("customer khata history lists recent entries newest first without model calls", async () => {
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      entries: [
+        {
+          type: "udhaar",
+          amount: 170,
+          orderId: "order-ABCDEF",
+          createdAt: "2026-12-20T06:00:00.000Z",
+        },
+        { type: "payment", amount: 50, createdAt: "2026-12-21T06:00:00.000Z" },
+      ],
+    });
+    clearOutbound(globalThis.__m2);
+    for (let index = 0; index < 8; index += 1) {
+      globalThis.__m2.khataEntries.push({
+        id: `khata-extra-${index}`,
+        customerId: globalThis.__m2.customers[0].id,
+        orderId: null,
+        amount: 10 + index,
+        type: "udhaar",
+        note: null,
+        createdAt: `2026-12-${22 + index}T06:00:00.000Z`,
+      });
+    }
+    let state = await send({ body: "mera khata history batao" });
+    const history = lastCustomer(state);
+    assert.equal(state.extractionCalls.length, 0);
+    assert.match(history, /khata history/i);
+    assert.match(history, /228/);
+    assert.match(history, /29 Dec/);
+    assert.match(history, /17/);
+    assert.match(history, /purani entries/i);
+    assert.doesNotMatch(history, /ABCDEF/);
+    assert.equal(
+      history.split("\n").filter((line) => line.startsWith("• ")).length,
+      8,
+    );
+
+    state = await send({ body: "mera khata kitna hai" });
+    assert.match(lastCustomer(state), /khata balance/i);
+    assert.doesNotMatch(lastCustomer(state), /khata history/i);
+    assert.equal(state.extractionCalls.length, 0);
+
+    reset({ extractions: [] });
+    state = await send({ body: "mera khata history" });
+    assert.match(lastCustomer(state), /koi khata entry nahi/i);
+    assert.equal(state.extractionCalls.length, 0);
+
+    // History questions during an open draft do not call the model or change it.
+    reset({
+      extractions: [
+        draft({
+          items: structuredClone(ITEMS),
+          deliveryAddress: "12 MG Road, Pune 411001",
+          paymentMode: null,
+        }),
+      ],
+    });
+    state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune" });
+    assert.equal(state.orders[0].status, "draft");
+    state = await send({ body: "khata history batao" });
+    assert.equal(state.orders[0].status, "draft");
+    assert.equal(state.extractionCalls.length, 1);
+    assert.match(lastCustomer(state), /koi khata entry nahi/i);
+  });
+
+  await t.test("shopkeeper khata summary lists outstanding balances and last reminders", async () => {
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      profileName: "Ravi",
+      entries: [
+        {
+          type: "udhaar",
+          amount: 170,
+          orderId: "order-ONE",
+          createdAt: "2026-12-27T06:00:00.000Z",
+        },
+      ],
+    });
+    await seedKhataCustomer({
+      from: OTHER,
+      phone: OTHER_E164,
+      profileName: "Sita",
+      body: "मेरा खाता कितना है",
+      entries: [
+        { type: "udhaar", amount: 250 },
+        { type: "payment", amount: 100 },
+      ],
+    });
+    await seedKhataCustomer({
+      from: THIRD,
+      phone: THIRD_E164,
+      profileName: "Zero",
+      entries: [
+        { type: "udhaar", amount: 80 },
+        { type: "payment", amount: 80 },
+      ],
+    });
+    const state = globalThis.__m2;
+    state.customers.find((row) => row.phone === CUSTOMER_E164).last_khata_reminder_at =
+      "2026-12-28T06:00:00.000Z";
+    clearOutbound(state);
+    const after = await send({ from: SHOPKEEPER, body: "khata summary please" });
+    const summary = lastShop(after);
+    assert.match(summary, /320/);
+    assert.match(summary, /2 customers/i);
+    assert.match(summary, /Ravi/);
+    assert.match(summary, /Sita/);
+    assert.match(summary, /170/);
+    assert.match(summary, /150/);
+    assert.match(summary, /\+919876543210/);
+    assert.match(summary, /28 Dec/);
+    assert.match(summary, /reminded/i);
+    assert.doesNotMatch(summary, /Zero/);
+    assert.doesNotMatch(summary, /900003210/);
+    assert.equal(after.pricingCalls.length, 0);
+    assert.equal(after.extractionCalls.length, 0);
+  });
+
+  await t.test("khata reminder all sends localised voice notes and records timestamps", async () => {
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      profileName: "Ravi",
+      entries: [{ type: "udhaar", amount: 170, orderId: "order-ONE" }],
+    });
+    await seedKhataCustomer({
+      from: OTHER,
+      phone: OTHER_E164,
+      profileName: "Sita",
+      body: "मेरा खाता कितना है",
+      entries: [
+        { type: "udhaar", amount: 250 },
+        { type: "payment", amount: 100 },
+      ],
+    });
+    let state = globalThis.__m2;
+    clearOutbound(state);
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+
+    const raviMessages = messagesTo(state, CUSTOMER_E164);
+    const sitaMessages = messagesTo(state, OTHER_E164);
+    assert.equal(raviMessages.length, 1);
+    assert.equal(sitaMessages.length, 1);
+    assert.match(raviMessages[0].body, /Ravi/);
+    assert.match(raviMessages[0].body, /Test Kirana/);
+    assert.match(raviMessages[0].body, /170/);
+    assert.ok(raviMessages[0].mediaUrl);
+    assert.match(sitaMessages[0].body, /Sita/);
+    assert.match(sitaMessages[0].body, /150/);
+    assert.match(sitaMessages[0].body, /[\u0900-\u097F]/);
+    assert.ok(sitaMessages[0].mediaUrl);
+    assert.ok(state.ttsCalls.length >= 2);
+    assert.ok(state.uploadCalls.length >= 2);
+    assert.ok(
+      state.customers.every(
+        (customer) => typeof customer.last_khata_reminder_at === "string",
+      ),
+    );
+    const result = lastShop(state);
+    assert.match(result, /sent \(2\)/i);
+    assert.match(result, /Ravi/);
+    assert.match(result, /Sita/);
+    assert.equal(state.pricingCalls.length, 0);
+  });
+
+  await t.test("khata reminder targeting handles suffix matches, ambiguity and clear usage", async () => {
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      profileName: "Ravi",
+      entries: [{ type: "udhaar", amount: 170 }],
+    });
+    await seedKhataCustomer({
+      from: OTHER,
+      phone: OTHER_E164,
+      profileName: "Sita",
+      body: "मेरा खाता कितना है",
+      entries: [{ type: "udhaar", amount: 150 }],
+    });
+    await seedKhataCustomer({
+      from: THIRD,
+      phone: THIRD_E164,
+      profileName: "Meena",
+      entries: [{ type: "udhaar", amount: 80 }],
+    });
+    let state = globalThis.__m2;
+    clearOutbound(state);
+
+    // 3210 matches both Ravi (+91...3210) and Meena (+91...3210).
+    state = await send({ from: SHOPKEEPER, body: "remind khata 3210 please" });
+    assert.match(lastShop(state), /more than one customer/i);
+    assert.equal(messagesTo(state, CUSTOMER_E164).length, 0);
+    assert.equal(messagesTo(state, OTHER_E164).length, 0);
+    assert.equal(messagesTo(state, THIRD_E164).length, 0);
+    assert.equal(
+      state.customers.every((row) => !row.last_khata_reminder_at),
+      true,
+    );
+
+    // A unique suffix targets only Sita.
+    state = await send({ from: SHOPKEEPER, body: "remind khata 5678 please" });
+    assert.equal(messagesTo(state, OTHER_E164).length, 1);
+    assert.equal(messagesTo(state, CUSTOMER_E164).length, 0);
+    assert.match(lastShop(state), /sent \(1\)/i);
+    assert.match(lastShop(state), /Sita/);
+    assert.match(lastShop(state), /150/);
+    assert.ok(
+      state.customers.find((row) => row.phone === OTHER_E164).last_khata_reminder_at,
+    );
+    assert.equal(
+      state.customers.find((row) => row.phone === CUSTOMER_E164).last_khata_reminder_at,
+      null,
+    );
+
+    // Unknown suffix: no customer message, clear shopkeeper reply.
+    const sitaBeforeUnknown = messagesTo(state, OTHER_E164).length;
+    state = await send({ from: SHOPKEEPER, body: "remind khata 0000 please" });
+    assert.match(lastShop(state), /couldn't find an outstanding khata balance/i);
+    assert.equal(messagesTo(state, OTHER_E164).length, sitaBeforeUnknown);
+
+    // Missing target -> usage hint.
+    state = await send({ from: SHOPKEEPER, body: "remind khata" });
+    assert.match(lastShop(state), /remind khata all/i);
+
+    // All-clear reminder and empty summary.
+    reset({ extractions: [] });
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    assert.match(lastShop(state), /no outstanding khata balances/i);
+    assert.equal(messagesTo(state, CUSTOMER_E164).length, 0);
+    state = await send({ from: SHOPKEEPER, body: "khata summary please" });
+    assert.match(lastShop(state), /no customer has an outstanding khata balance/i);
+  });
+
+  await t.test("khata reminders isolate failures, fall back to text and cap batches", async () => {
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      profileName: "Ravi",
+      entries: [{ type: "udhaar", amount: 170 }],
+    });
+    await seedKhataCustomer({
+      from: OTHER,
+      phone: OTHER_E164,
+      profileName: "Sita",
+      entries: [{ type: "udhaar", amount: 150 }],
+    });
+    let state = globalThis.__m2;
+    clearOutbound(state);
+
+    globalThis.__m2.failSendTo = OTHER_E164;
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    assert.equal(messagesTo(state, CUSTOMER_E164).length, 1);
+    assert.equal(messagesTo(state, OTHER_E164).length, 0);
+    assert.match(lastShop(state), /sent \(1\)/i);
+    assert.match(lastShop(state), /couldn't send 1 reminder/i);
+    assert.ok(
+      state.customers.find((row) => row.phone === CUSTOMER_E164).last_khata_reminder_at,
+    );
+    assert.equal(
+      state.customers.find((row) => row.phone === OTHER_E164).last_khata_reminder_at,
+      null,
+    );
+    state.failSendTo = null;
+
+    // Voice failure still sends the text reminder and records it.
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      profileName: "Ravi",
+      entries: [{ type: "udhaar", amount: 170 }],
+    });
+    state = globalThis.__m2;
+    clearOutbound(state);
+    globalThis.__m2.ttsError = new Error("tts down");
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    const raviReminder = messagesTo(state, CUSTOMER_E164)[0];
+    assert.ok(raviReminder);
+    assert.match(raviReminder.body, /170/);
+    assert.equal(raviReminder.mediaUrl, undefined);
+    assert.ok(state.customers[0].last_khata_reminder_at);
+    assert.match(lastShop(state), /sent \(1\)/i);
+
+    // Batch cap sends a bounded set and leaves the rest for a later command.
+    reset({ extractions: [] });
+    const total = MAX_KHATA_REMINDERS_PER_BATCH + 1;
+    const seeded = [];
+    for (let index = 0; index < total; index += 1) {
+      const digits = `98765410${String(index).padStart(2, "0")}`;
+      const phone = `+91${digits}`;
+      await seedKhataCustomer({
+        from: `whatsapp:${phone}`,
+        phone,
+        profileName: `Cust${index}`,
+        entries: [{ type: "udhaar", amount: (index + 1) * 100 }],
+      });
+      seeded.push(phone);
+    }
+    state = globalThis.__m2;
+    clearOutbound(state);
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    const reminded = seeded.filter((phone) => messagesTo(state, phone).length === 1);
+    assert.equal(reminded.length, MAX_KHATA_REMINDERS_PER_BATCH);
+    const result = lastShop(state);
+    assert.match(
+      result,
+      new RegExp(`sent \\(${MAX_KHATA_REMINDERS_PER_BATCH}\\)`, "i"),
+    );
+    assert.match(result, /1 more customers remain/i);
+    // The lowest balance is left for the next batch.
+    assert.equal(messagesTo(state, seeded[0]).length, 0);
+    assert.equal(
+      state.customers.find((row) => row.phone === seeded[0]).last_khata_reminder_at,
+      null,
+    );
+
+    // Repeating the command reminds only the remaining never-reminded customer.
+    state.nowMs += 60_000;
+    clearOutbound(state);
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    assert.equal(messagesTo(state, seeded[0]).length, 1);
+    for (const phone of seeded.slice(1)) {
+      assert.equal(messagesTo(state, phone).length, 0);
+    }
+    assert.match(lastShop(state), /sent \(1\)/i);
+    assert.doesNotMatch(lastShop(state), /remain/i);
+    assert.ok(
+      state.customers.find((row) => row.phone === seeded[0]).last_khata_reminder_at,
+    );
+
+    // Once everyone has been reminded, the oldest reminders are picked again.
+    state.nowMs += 60_000;
+    clearOutbound(state);
+    state = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    assert.equal(messagesTo(state, seeded[0]).length, 0);
+    assert.equal(messagesTo(state, seeded[1]).length, 1);
+    assert.match(lastShop(state), /sent \(5\)/i);
+    assert.match(lastShop(state), /1 more customers remain/i);
+  });
+
+  await t.test("khata summary answers before pricing without hijacking pricing replies", async () => {
+    reset({ extractions: [fullOrder()], pricing: [] });
+    let state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "confirmed");
+
+    // A report works even while an order awaits pricing.
+    state = await send({ from: SHOPKEEPER, body: "khata summary please" });
+    assert.match(lastShop(state), /no customer has an outstanding khata balance/i);
+    assert.equal(state.pricingCalls.length, 0);
+    assert.equal(state.orders[0].status, "confirmed");
+
+    // A pricing reply that mentions udhaar and total still reaches pricing.
+    state.pricingQueue.push(pricingResponse());
+    state = await send({ from: SHOPKEEPER, body: "udhaar wala hai, total 170" });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(state.pricingCalls.length, 1);
+    assert.match(state.pricingCalls[0].text, /udhaar wala hai, total 170/);
   });
 });

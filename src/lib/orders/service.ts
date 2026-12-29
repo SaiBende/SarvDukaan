@@ -22,6 +22,9 @@ import {
   findLatestOrderForCustomer,
   findOrdersForShopCommands,
   getKhataBalance,
+  getShopKhataSummary,
+  listRecentKhataEntries,
+  markCustomerKhataReminded,
   markOrderDelivered,
   priceOrder,
   recordOrderPayment,
@@ -33,6 +36,7 @@ import {
   updateOrderCheckoutDetails,
   withConversationLock,
   type DbClient,
+  type ShopKhataAccount,
 } from "@/lib/db";
 import type { CustomerRow, ShopRow } from "@/lib/db/types";
 import { serverEnv } from "@/lib/env";
@@ -46,6 +50,13 @@ import {
   buildItemGuardQuestions,
   buildItemsReply,
   buildKhataBalanceReply,
+  buildKhataHistoryReply,
+  buildKhataReminderAllClearReply,
+  buildKhataReminderAmbiguousReply,
+  buildKhataReminderMessage,
+  buildKhataReminderNoPendingForPhoneReply,
+  buildKhataReminderResultReply,
+  buildKhataReminderUsageReply,
   buildMediaUnsupportedReply,
   buildNoPendingPricingReply,
   buildNoPreviousOrderReply,
@@ -67,6 +78,7 @@ import {
   buildShopCommandNeedsAccepted,
   buildShopCommandNoMatching,
   buildShopDeliveredAck,
+  buildShopKhataSummaryReply,
   buildShopkeeperMediaUnsupportedReply,
   buildShopkeeperPhotoExtractionFailedReply,
   buildShopkeeperNewOrderMessage,
@@ -111,22 +123,29 @@ import {
   isCheckoutChangeIntent,
   isExplicitNewOrderIntent,
   isKhataBalanceQuery,
+  isKhataHistoryIntent,
   isKhataIntent,
   isReorderIntent,
+  isShopkeeperKhataSummaryIntent,
   mentionsCardPayment,
   mergeAddedOrderItems,
   orderRef as makeOrderRef,
+  parseKhataReminderCommand,
   parseShopkeeperCommand,
   paymentModeFromText,
   sanitizeDeliveryAddress,
   validateDeliveryTime,
+  type KhataReminderCommand,
   type ShopkeeperAction,
   type ShopkeeperCommand,
 } from "@/lib/orders/guards";
 import {
   MAX_INBOUND_TEXT_LENGTH,
+  MAX_KHATA_HISTORY_ENTRIES,
+  MAX_KHATA_REMINDERS_PER_BATCH,
   MAX_ORDER_ITEMS,
   MAX_ORDER_QUESTIONS,
+  MAX_SHOP_KHATA_ACCOUNTS,
 } from "@/lib/orders/limits";
 import {
   hasPricingData,
@@ -757,6 +776,17 @@ async function handleShopkeeperMessage(
     return;
   }
 
+  const reminderCommand = parseKhataReminderCommand(text);
+  if (reminderCommand) {
+    await handleKhataReminderCommand(db, ctx, reminderCommand);
+    return;
+  }
+
+  if (isShopkeeperKhataSummaryIntent(text)) {
+    await handleShopKhataSummary(db, ctx);
+    return;
+  }
+
   const pendingOrders = await findConfirmedOrdersForShop(db, shop.id);
   if (pendingOrders.length === 0) {
     await replyToShopkeeper(shop, buildNoPendingPricingReply(language));
@@ -1004,6 +1034,148 @@ async function handleShopkeeperCommand(
   }
 }
 
+async function handleShopKhataSummary(
+  db: DbClient,
+  ctx: ShopkeeperContext,
+): Promise<void> {
+  const summary = await getShopKhataSummary(db, ctx.shop.id);
+  await replyToShopkeeper(
+    ctx.shop,
+    buildShopKhataSummaryReply({
+      totalOutstanding: summary.totalOutstanding,
+      accounts: summary.accounts.slice(0, MAX_SHOP_KHATA_ACCOUNTS),
+      totalAccounts: summary.accounts.length,
+      language: ctx.language,
+    }),
+  );
+}
+
+function phoneMatchesSuffix(phone: string, suffix: string): boolean {
+  if (suffix.length < 4) return false;
+  return phone.replace(/\D/g, "").endsWith(suffix);
+}
+
+/**
+ * Picks up to one batch of reminder recipients. Customers never reminded come
+ * first so repeating "remind khata all" reaches the rest of the list; once
+ * everyone has been reminded at least once, the oldest reminders go first.
+ */
+function selectKhataReminderTargets(accounts: readonly ShopKhataAccount[]): {
+  targets: ShopKhataAccount[];
+  remaining: number;
+} {
+  const unreminded = accounts.filter((account) => !account.lastRemindedAt);
+  if (unreminded.length > 0) {
+    const targets = unreminded.slice(0, MAX_KHATA_REMINDERS_PER_BATCH);
+    return { targets, remaining: unreminded.length - targets.length };
+  }
+
+  const sorted = [...accounts].sort((a, b) => {
+    const aTime = Date.parse(a.lastRemindedAt ?? "");
+    const bTime = Date.parse(b.lastRemindedAt ?? "");
+    const aValue = Number.isFinite(aTime) ? aTime : 0;
+    const bValue = Number.isFinite(bTime) ? bTime : 0;
+    return aValue - bValue;
+  });
+  const targets = sorted.slice(0, MAX_KHATA_REMINDERS_PER_BATCH);
+  return { targets, remaining: accounts.length - targets.length };
+}
+
+/**
+ * Sends khata reminder messages (with Bulbul voice notes when enabled) to one
+ * customer identified by phone suffix or to a bounded batch of customers with
+ * outstanding balances. One failed send never stops the rest of the batch.
+ */
+async function handleKhataReminderCommand(
+  db: DbClient,
+  ctx: ShopkeeperContext,
+  command: KhataReminderCommand,
+): Promise<void> {
+  const { shop, language } = ctx;
+  const summary = await getShopKhataSummary(db, shop.id);
+  const accounts = summary.accounts;
+
+  let targets: ShopKhataAccount[] = [];
+  let remaining = 0;
+  const phoneSuffix = command.phoneSuffix;
+  if (phoneSuffix) {
+    const matches = accounts.filter((account) =>
+      phoneMatchesSuffix(account.phone, phoneSuffix),
+    );
+    if (matches.length === 0) {
+      await replyToShopkeeper(shop, buildKhataReminderNoPendingForPhoneReply(language));
+      return;
+    }
+    if (matches.length > 1) {
+      await replyToShopkeeper(shop, buildKhataReminderAmbiguousReply(language));
+      return;
+    }
+    targets = matches;
+  } else if (command.all) {
+    if (accounts.length === 0) {
+      await replyToShopkeeper(shop, buildKhataReminderAllClearReply(language));
+      return;
+    }
+    const batch = selectKhataReminderTargets(accounts);
+    targets = batch.targets;
+    remaining = batch.remaining;
+  } else {
+    await replyToShopkeeper(shop, buildKhataReminderUsageReply(language));
+    return;
+  }
+
+  const sent: Array<{ name: string | null; phone: string; balance: number }> = [];
+  let failed = 0;
+
+  for (const account of targets) {
+    try {
+      const customer = await findCustomerById(db, account.customerId);
+      if (!customer) {
+        failed += 1;
+        continue;
+      }
+      const customerLanguage = replyLanguageFromStored(customer.language);
+      const name = sanitizeProfileName(customer.name);
+      const body = buildKhataReminderMessage({
+        name,
+        balance: account.balance,
+        shopName: shop.name,
+        language: customerLanguage,
+      });
+      await replyToCustomer(customer, body, {
+        language: customerLanguage,
+        voice: true,
+      });
+      sent.push({ name, phone: customer.phone, balance: account.balance });
+      try {
+        await markCustomerKhataReminded(db, customer.id);
+      } catch (error) {
+        console.error("[khata] failed to record reminder timestamp", {
+          customerId: customer.id,
+          error: errorMessage(error),
+        });
+      }
+    } catch (error) {
+      failed += 1;
+      console.error("[khata] failed to send khata reminder", {
+        customerId: account.customerId,
+        error: errorMessage(error),
+      });
+    }
+  }
+
+  await replyToShopkeeper(
+    shop,
+    buildKhataReminderResultReply({ sent, failed, remaining, language }),
+  );
+  console.info("[khata] reminders processed", {
+    requested: targets.length,
+    sent: sent.length,
+    failed,
+    remaining,
+  });
+}
+
 async function priceConfirmedOrder(
   db: DbClient,
   ctx: ShopkeeperContext & {
@@ -1169,11 +1341,28 @@ function activeOrderStatusReply(order: Order, language: ReplyLanguage): string {
     : buildOrderInProgressReply(language, ref);
 }
 
-async function handleKhataBalanceQuery(
+async function handleKhataQuery(
   db: DbClient,
   ctx: CustomerContext,
 ): Promise<void> {
   const balance = await getKhataBalance(db, ctx.customer.id);
+  if (isKhataHistoryIntent(ctx.text)) {
+    const entries = await listRecentKhataEntries(
+      db,
+      ctx.customer.id,
+      MAX_KHATA_HISTORY_ENTRIES + 1,
+    );
+    await replyToCustomer(
+      ctx.customer,
+      buildKhataHistoryReply({
+        balance,
+        entries: entries.slice(0, MAX_KHATA_HISTORY_ENTRIES),
+        hasMore: entries.length > MAX_KHATA_HISTORY_ENTRIES,
+        language: ctx.language,
+      }),
+    );
+    return;
+  }
   await replyToCustomer(
     ctx.customer,
     buildKhataBalanceReply(balance, ctx.language),
@@ -1320,8 +1509,12 @@ async function handleCustomerMessage(
     // khata balance. Explicit questions like "mera khata kitna hai" always work.
     const choosingPayment =
       activeOrder?.status === "draft" || activeOrder?.status === "priced";
-    if (!choosingPayment || isKhataBalanceQuery(text)) {
-      await handleKhataBalanceQuery(db, ctx);
+    if (
+      !choosingPayment ||
+      isKhataBalanceQuery(text) ||
+      isKhataHistoryIntent(text)
+    ) {
+      await handleKhataQuery(db, ctx);
       return;
     }
   }

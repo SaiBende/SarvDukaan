@@ -28,6 +28,8 @@ export interface CustomerRow {
   address?: string | null;
   /** Saved default payment preference (migration 0003). */
   preferred_payment_mode?: PaymentMode | null;
+  /** When the shopkeeper last sent a khata reminder (migration 0007). */
+  last_khata_reminder_at?: string | null;
   created_at: string;
   updated_at: string;
 }
