@@ -14,6 +14,46 @@ export interface InboundWhatsAppMessage {
   media: InboundMedia[];
 }
 
+const DELIVERY_STATUS_VALUES = new Set([
+  "queued",
+  "sent",
+  "delivered",
+  "read",
+  "failed",
+  "undelivered",
+  "accepted",
+  "scheduled",
+  "canceled",
+  "receiving",
+]);
+
+/**
+ * True for Twilio message-status callbacks that are posted to the same webhook
+ * URL. Inbound messages may report "received" in SmsStatus (and sometimes
+ * MessageStatus), so only other status values or an explicit status type count
+ * as callbacks.
+ */
+export function isTwilioStatusCallback(params: Record<string, string>): boolean {
+  if (params.MessageType === "status") return true;
+  const messageStatus = (params.MessageStatus ?? "").trim().toLowerCase();
+  if (messageStatus && DELIVERY_STATUS_VALUES.has(messageStatus)) return true;
+  const smsStatus = (params.SmsStatus ?? "").trim().toLowerCase();
+  return (
+    Boolean(smsStatus) &&
+    smsStatus !== "received" &&
+    DELIVERY_STATUS_VALUES.has(smsStatus) &&
+    !params.Body &&
+    !(Number.parseInt(params.NumMedia ?? "0", 10) > 0)
+  );
+}
+
+/** True when an inbound payload has text or at least one usable attachment. */
+export function hasInboundMessageContent(
+  message: Pick<InboundWhatsAppMessage, "body" | "media">,
+): boolean {
+  return message.body.trim().length > 0 || message.media.length > 0;
+}
+
 /**
  * Normalises the form fields Twilio sends for an inbound WhatsApp message.
  * Returns null when the payload is missing the identifiers we require.

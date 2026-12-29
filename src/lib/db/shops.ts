@@ -14,9 +14,30 @@ export interface EnsureShopInput {
   language?: string | null;
 }
 
+async function applyShopLanguageUpdate(
+  db: DbClient,
+  shop: ShopRow,
+  language: string | null | undefined,
+): Promise<ShopRow> {
+  if (!language || shop.language === language) return shop;
+
+  const { data: updated, error: updateError } = await db
+    .from("shops")
+    .update({ language })
+    .eq("id", shop.id)
+    .select("*")
+    .single<ShopRow>();
+
+  if (updateError || !updated) {
+    throw dbError("Failed to update shop language", updateError);
+  }
+  return updated;
+}
+
 /**
  * Finds the shop for the shopkeeper's phone number, creating it on first use.
- * Safe against concurrent first messages thanks to the unique phone constraint.
+ * Safe against concurrent first messages thanks to the unique phone constraint;
+ * the race fallback still applies the detected language preference.
  */
 export async function ensureShop(db: DbClient, input: EnsureShopInput): Promise<ShopRow> {
   const { data: existing, error: selectError } = await db
@@ -28,19 +49,7 @@ export async function ensureShop(db: DbClient, input: EnsureShopInput): Promise<
   if (selectError) throw dbError("Failed to look up shop", selectError);
 
   if (existing) {
-    if (!input.language || existing.language === input.language) return existing;
-
-    const { data: updated, error: updateError } = await db
-      .from("shops")
-      .update({ language: input.language })
-      .eq("id", existing.id)
-      .select("*")
-      .single<ShopRow>();
-
-    if (updateError || !updated) {
-      throw dbError("Failed to update shop language", updateError);
-    }
-    return updated;
+    return applyShopLanguageUpdate(db, existing, input.language);
   }
 
   const { data: created, error: insertError } = await db
@@ -64,7 +73,7 @@ export async function ensureShop(db: DbClient, input: EnsureShopInput): Promise<
     if (raceError || !raced) {
       throw dbError("Failed to load shop after concurrent insert", raceError);
     }
-    return raced;
+    return applyShopLanguageUpdate(db, raced, input.language);
   }
 
   throw dbError("Failed to create shop", insertError);

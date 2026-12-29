@@ -24,10 +24,43 @@ function cleanName(name: string | null): string | null {
   return sanitizeProfileName(name);
 }
 
+function pendingCustomerUpdates(
+  existing: Pick<CustomerRow, "name" | "language">,
+  name: string | null,
+  language: string | null,
+): Partial<Pick<CustomerRow, "name" | "language">> {
+  const updates: Partial<Pick<CustomerRow, "name" | "language">> = {};
+  if (!existing.name && name) updates.name = name;
+  if (language && existing.language !== language) updates.language = language;
+  return updates;
+}
+
+async function applyCustomerUpdates(
+  db: DbClient,
+  existing: CustomerRow,
+  updates: Partial<Pick<CustomerRow, "name" | "language">>,
+): Promise<CustomerRow> {
+  if (Object.keys(updates).length === 0) return existing;
+
+  const { data: updated, error: updateError } = await db
+    .from("customers")
+    .update(updates)
+    .eq("id", existing.id)
+    .select("*")
+    .single<CustomerRow>();
+
+  if (updateError || !updated) {
+    throw dbError("Failed to update customer", updateError);
+  }
+  return updated;
+}
+
 /**
  * Finds the customer for (shop, phone), creating it on first contact.
  * Backfills the profile name and updates the stored language preference when
- * we learn something new, without touching unchanged rows.
+ * we learn something new, without touching unchanged rows. If a concurrent
+ * insert wins the unique constraint, the pending name/language updates are
+ * applied to the row that insert created instead of returning it stale.
  */
 export async function ensureCustomer(
   db: DbClient,
@@ -45,24 +78,11 @@ export async function ensureCustomer(
   if (selectError) throw dbError("Failed to look up customer", selectError);
 
   if (existing) {
-    const updates: Partial<Pick<CustomerRow, "name" | "language">> = {};
-    if (!existing.name && name) updates.name = name;
-    if (input.language && existing.language !== input.language) {
-      updates.language = input.language;
-    }
-    if (Object.keys(updates).length === 0) return existing;
-
-    const { data: updated, error: updateError } = await db
-      .from("customers")
-      .update(updates)
-      .eq("id", existing.id)
-      .select("*")
-      .single<CustomerRow>();
-
-    if (updateError || !updated) {
-      throw dbError("Failed to update customer", updateError);
-    }
-    return updated;
+    return applyCustomerUpdates(
+      db,
+      existing,
+      pendingCustomerUpdates(existing, name, input.language),
+    );
   }
 
   const { data: created, error: insertError } = await db
@@ -88,7 +108,11 @@ export async function ensureCustomer(
     if (raceError || !raced) {
       throw dbError("Failed to load customer after concurrent insert", raceError);
     }
-    return raced;
+    return applyCustomerUpdates(
+      db,
+      raced,
+      pendingCustomerUpdates(raced, name, input.language),
+    );
   }
 
   throw dbError("Failed to create customer", insertError);

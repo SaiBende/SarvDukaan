@@ -9,7 +9,11 @@ import { processInboundWhatsAppMessage } from "@/lib/orders/service";
 import { normalizeWhatsAppPhone } from "@/lib/phone";
 import { redactSensitiveText, safeSlice, sanitizeWebhookPayload } from "@/lib/privacy";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { parseTwilioWhatsAppPayload } from "@/lib/twilio/inbound";
+import {
+  hasInboundMessageContent,
+  isTwilioStatusCallback,
+  parseTwilioWhatsAppPayload,
+} from "@/lib/twilio/inbound";
 import { isValidTwilioSignature } from "@/lib/twilio/verify";
 
 /** Allow the asynchronous LLM reply to finish after Twilio's 200 response. */
@@ -111,9 +115,19 @@ export async function POST(request: Request) {
     return new NextResponse("Webhook not configured", { status: 500 });
   }
 
+  // Twilio message-status callbacks share the webhook URL but are not inbound
+  // messages; ignore them (and other empty webhook calls without media) with
+  // empty TwiML so Twilio does not retry and no DB/model work runs.
+  if (isTwilioStatusCallback(params)) {
+    return emptyTwiml();
+  }
+
   const message = parseTwilioWhatsAppPayload(params);
   if (!message) {
     return new NextResponse("Invalid payload", { status: 400 });
+  }
+  if (!hasInboundMessageContent(message)) {
+    return emptyTwiml();
   }
 
   let db: DbClient;

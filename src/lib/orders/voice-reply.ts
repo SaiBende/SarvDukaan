@@ -2,9 +2,9 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { SarvamAI } from "sarvamai";
-import { withTimeout } from "@/lib/async";
 import { serverEnv } from "@/lib/env";
-import { MAX_TTS_CALL_MS, MAX_TTS_TEXT_LENGTH } from "@/lib/orders/limits";
+import { MAX_TTS_TEXT_LENGTH } from "@/lib/orders/limits";
+import { safeSlice } from "@/lib/privacy";
 import { synthesizeSpeech } from "@/lib/sarvam/tts";
 import { transliterateText } from "@/lib/sarvam/translate";
 import { uploadAndSignMedia } from "@/lib/supabase/storage";
@@ -16,9 +16,10 @@ export interface VoiceProfile {
 }
 
 /**
- * Bulbul v4 Flash personas per reply language. Hinglish is transliterated to
- * Devanagari first and spoken with the Hindi customer voice so Roman text is
- * never pronounced with English letter names.
+ * Bulbul v4 Flash personas per reply language. Hinglish uses the Hindi
+ * customer voice; optional Mayura transliteration to Devanagari can be enabled
+ * with VOICE_TRANSLITERATION_ENABLED=true (off by default to save a Sarvam call
+ * per Hinglish voice reply).
  */
 const VOICE_PROFILES: Record<ReplyLanguage, VoiceProfile> = {
   hinglish: { languageCode: "hi-IN", speaker: "ritu_hi_customer" },
@@ -47,20 +48,23 @@ export function sanitizeSpeechText(
     .replace(/\s+/g, " ")
     .replace(/(?:\.\s*){2,}/g, ". ")
     .trim();
-  return cleaned.slice(0, MAX_TTS_TEXT_LENGTH);
+  return safeSlice(cleaned, MAX_TTS_TEXT_LENGTH);
 }
 
 /**
  * Prepares text for speech. Roman Hinglish is transliterated to Devanagari
- * using Mayura for natural Hindi pronunciation; every other language is
- * already in its native script. Falls back to the original text when the
- * transliteration call fails.
+ * using Mayura only when VOICE_TRANSLITERATION_ENABLED=true; by default the
+ * Hinglish text is spoken directly to avoid an extra Mayura call per reply.
+ * Other languages are already in their native script. Falls back to the
+ * original text when transliteration is disabled or fails.
  */
 export async function prepareTextForSpeech(
   text: string,
   language: ReplyLanguage,
 ): Promise<string> {
   if (language !== "hinglish") return text;
+  if (!/[A-Za-z]/.test(text)) return text;
+  if (!serverEnv.voiceTransliterationEnabled()) return text;
   try {
     const transliterated = await transliterateText({
       text,
@@ -94,20 +98,20 @@ export async function createVoiceReplyUrl(
   if (!speechText) return null;
 
   try {
-    const prepared = await prepareTextForSpeech(speechText, input.language);
-    const profile = voiceProfileFor(input.language);
-    const synthesized = await withTimeout(
-      synthesizeSpeech({
-        text: prepared,
-        languageCode: profile.languageCode,
-        speaker: profile.speaker,
-        outputCodec: "opus",
-        sampleRate: 24000,
-        enablePreprocessing: true,
-      }),
-      MAX_TTS_CALL_MS,
-      "Bulbul voice reply",
+    const prepared = safeSlice(
+      await prepareTextForSpeech(speechText, input.language),
+      MAX_TTS_TEXT_LENGTH,
     );
+    const profile = voiceProfileFor(input.language);
+    // synthesizeSpeech already applies MAX_TTS_CALL_MS internally.
+    const synthesized = await synthesizeSpeech({
+      text: prepared,
+      languageCode: profile.languageCode,
+      speaker: profile.speaker,
+      outputCodec: "opus",
+      sampleRate: 24000,
+      enablePreprocessing: true,
+    });
 
     return await uploadAndSignMedia({
       path: `voice-replies/${Date.now()}-${randomUUID()}.ogg`,

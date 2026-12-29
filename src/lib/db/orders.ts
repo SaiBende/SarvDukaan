@@ -883,21 +883,28 @@ export async function recordOrderPayment(
   if (current.status !== "accepted" && current.status !== "delivered") {
     throw new Error(`Order cannot record payment in status: ${current.status}`);
   }
-  if ((current.payment_status ?? "pending") === "paid") {
-    return withItems(db, current);
-  }
-  if (current.payment_mode === "udhaar") {
-    if (current.udhaar_status !== "approved") {
-      throw new Error("Udhaar must be approved before recording payment");
-    }
-    await recordKhataPayment(db, {
-      customerId: current.customer_id,
-      orderId: current.id,
-      amount: current.total ?? 0,
+
+  const isApprovedUdhaar =
+    current.payment_mode === "udhaar" && current.udhaar_status === "approved";
+  const recordKhataRepayment = (row: OrderRow) =>
+    recordKhataPayment(db, {
+      customerId: row.customer_id,
+      orderId: row.id,
+      amount: row.total ?? 0,
       note: "Order payment received",
     });
+
+  if ((current.payment_status ?? "pending") === "paid") {
+    // Repair a prior partial failure where the order was marked paid but the
+    // khata repayment was not written. The insert is idempotent per order.
+    if (isApprovedUdhaar) await recordKhataRepayment(current);
+    return withItems(db, current);
+  }
+  if (current.payment_mode === "udhaar" && current.udhaar_status !== "approved") {
+    throw new Error("Udhaar must be approved before recording payment");
   }
 
+  const previousPaymentStatus = current.payment_status ?? "pending";
   const { data: updated, error: updateError } = await db
     .from("orders")
     .update({
@@ -906,11 +913,53 @@ export async function recordOrderPayment(
     })
     .eq("id", orderId)
     .in("status", ["accepted", "delivered"])
+    .neq("payment_status", "paid")
     .select("*")
     .maybeSingle<OrderRow>();
 
   if (updateError) throw dbError("Failed to record order payment", updateError);
-  if (!updated) throw new Error("Order is no longer awaiting payment");
+  if (!updated) {
+    const { data: raced, error: reloadError } = await db
+      .from("orders")
+      .select("*")
+      .eq("id", orderId)
+      .maybeSingle<OrderRow>();
+    if (reloadError) {
+      throw dbError("Failed to reload order after payment", reloadError);
+    }
+    if (raced && (raced.payment_status ?? "pending") === "paid") {
+      if (isApprovedUdhaar) await recordKhataRepayment(raced);
+      return withItems(db, raced);
+    }
+    throw new Error("Order is no longer awaiting payment");
+  }
+
+  // Record the order as paid first, then write the idempotent khata repayment.
+  // If the khata write fails, revert the order flag so a retry writes both; if
+  // the revert also fails, the already-paid branch above repairs the khata on
+  // the next attempt.
+  if (isApprovedUdhaar) {
+    try {
+      await recordKhataRepayment(updated);
+    } catch (error) {
+      const { error: revertError } = await db
+        .from("orders")
+        .update({
+          payment_status: previousPaymentStatus,
+          payment_recorded_at: current.payment_recorded_at ?? null,
+        })
+        .eq("id", orderId)
+        .eq("payment_status", "paid");
+      if (revertError) {
+        console.error("[db] failed to revert order payment status after khata error", {
+          orderId,
+          error: revertError.message,
+        });
+      }
+      throw error;
+    }
+  }
+
   return withItems(db, updated);
 }
 
@@ -937,6 +986,9 @@ export async function approveOrderUdhaar(
     throw new Error("Order is not an udhaar order");
   }
   if (current.udhaar_status === "approved") return withItems(db, current);
+  if (current.udhaar_status === "rejected") {
+    throw new Error("Rejected udhaar order cannot be approved");
+  }
 
   // Insert the khata charge first: the unique partial index makes a retry
   // after a failed order update safe.
@@ -1117,10 +1169,12 @@ export async function addItemsToConfirmedOrder(
     appliedUpdates.push(update.id);
   }
 
-  const { error: touchError } = await db
+  const { data: touched, error: touchError } = await db
     .from("orders")
     .update({ updated_at: new Date().toISOString() })
-    .eq("id", input.orderId);
+    .eq("id", input.orderId)
+    .select("*")
+    .maybeSingle<OrderRow>();
   if (touchError) {
     console.error("[db] failed to touch order after adding items", {
       orderId: input.orderId,
@@ -1128,5 +1182,5 @@ export async function addItemsToConfirmedOrder(
     });
   }
 
-  return withItems(db, current);
+  return withItems(db, touched ?? current);
 }

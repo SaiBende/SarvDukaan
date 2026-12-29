@@ -30,6 +30,7 @@ export async function extractOrderPricing(text, options = {}) {
     text,
     items: options.items.map((item) => ({ ...item })),
     previousTotal: options.previousTotal ?? null,
+    previousDeliveryCharge: options.previousDeliveryCharge ?? null,
     previousPricingDraft: options.previousPricingDraft
       ? structuredClone(options.previousPricingDraft)
       : null,

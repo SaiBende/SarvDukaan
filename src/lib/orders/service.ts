@@ -833,14 +833,12 @@ function selectShopCommandTarget(
   const wantsUdhaar =
     actions.includes("approve_udhaar") || actions.includes("reject_udhaar");
   if (wantsUdhaar) {
-    const wantsApprove = actions.includes("approve_udhaar");
     return (
       orders.find((order) => {
         if (order.status !== "accepted" || order.paymentMode !== "udhaar") {
           return false;
         }
-        const status = effectiveUdhaarStatus(order);
-        return wantsApprove ? status !== "approved" : status === "pending";
+        return effectiveUdhaarStatus(order) === "pending";
       }) ?? null
     );
   }
@@ -932,6 +930,13 @@ async function handleShopkeeperCommand(
     } else {
       if (udhaarStatus === "approved") {
         await replyToShopkeeper(shop, buildShopUdhaarNotPending(ref, language));
+        return;
+      }
+      if (udhaarStatus === "rejected") {
+        await replyToShopkeeper(
+          shop,
+          buildShopUdhaarRejectedWaiting(ref, language),
+        );
         return;
       }
       order = await approveOrderUdhaar(db, order.id);
@@ -1164,15 +1169,23 @@ async function handleKhataReminderCommand(
     }
   }
 
+  // Failed sends still have an outstanding balance and were not marked as
+  // reminded, so they remain part of what the next "remind khata all" covers.
+  const remainingAfterBatch = command.all ? remaining + failed : 0;
   await replyToShopkeeper(
     shop,
-    buildKhataReminderResultReply({ sent, failed, remaining, language }),
+    buildKhataReminderResultReply({
+      sent,
+      failed,
+      remaining: remainingAfterBatch,
+      language,
+    }),
   );
   console.info("[khata] reminders processed", {
     requested: targets.length,
     sent: sent.length,
     failed,
-    remaining,
+    remaining: remainingAfterBatch,
   });
 }
 
@@ -1186,6 +1199,8 @@ async function priceConfirmedOrder(
   const { shop, order, text, language, message } = ctx;
   const ref = makeOrderRef(order.id);
 
+  const previousDeliveryCharge =
+    order.total !== null ? order.deliveryCharge : null;
   const extracted = await extractOrderPricing(text, {
     items: order.items.map((item, position) => ({
       position,
@@ -1197,11 +1212,16 @@ async function priceConfirmedOrder(
       substitute: item.substitute,
     })),
     previousTotal: order.total,
+    previousDeliveryCharge,
     previousPricingDraft: order.pricingDraft,
   });
 
   const merged = mergeOrderPricing(order.pricingDraft, extracted);
-  const resolution = resolveOrderPricing(merged, order.items);
+  const resolution = resolveOrderPricing(
+    merged,
+    order.items,
+    previousDeliveryCharge,
+  );
 
   if (!resolution.ok) {
     const localizedUnclear = await localizeClarifyingQuestions(
@@ -1502,19 +1522,39 @@ async function handleCustomerMessage(
 
   await expireStaleOrdersForCustomer(db, customer.id);
   const activeOrder = await findActiveOrder(db, customer.id);
+  const rejectedUdhaarOrder =
+    activeOrder &&
+    activeOrder.status === "accepted" &&
+    activeOrder.paymentMode === "udhaar" &&
+    effectiveUdhaarStatus(activeOrder) === "rejected"
+      ? activeOrder
+      : null;
 
   if (text && isKhataIntent(text)) {
-    // While a draft/priced order still needs the customer's payment choice, a
-    // bare "khata"/"udhaar" reply answers that prompt instead of querying the
-    // khata balance. Explicit questions like "mera khata kitna hai" always work.
+    // While a draft/priced order needs the customer's payment choice, or an
+    // accepted order waits for COD/UPI after udhaar rejection, a bare
+    // "khata"/"udhaar" reply answers that prompt instead of querying the khata
+    // balance. Explicit questions like "mera khata kitna hai" always work.
     const choosingPayment =
-      activeOrder?.status === "draft" || activeOrder?.status === "priced";
+      activeOrder?.status === "draft" ||
+      activeOrder?.status === "priced" ||
+      rejectedUdhaarOrder !== null;
     if (
       !choosingPayment ||
       isKhataBalanceQuery(text) ||
       isKhataHistoryIntent(text)
     ) {
       await handleKhataQuery(db, ctx);
+      return;
+    }
+    if (rejectedUdhaarOrder) {
+      await replyToCustomer(
+        customer,
+        buildUdhaarRejectedCustomerReply(
+          language,
+          makeOrderRef(rejectedUdhaarOrder.id),
+        ),
+      );
       return;
     }
   }

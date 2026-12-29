@@ -379,6 +379,8 @@ export interface ExtractOrderPricingOptions {
   items: readonly PricingItemContext[];
   /** Existing total, e.g. the rejected bill when the shopkeeper is re-pricing. */
   previousTotal?: number | null;
+  /** Existing delivery charge from the rejected bill when re-pricing. */
+  previousDeliveryCharge?: number | null;
   /** Partially parsed earlier shopkeeper replies for this order. */
   previousPricingDraft?: OrderPricing | null;
 }
@@ -418,6 +420,11 @@ function buildPricingSystemPrompt(options: ExtractOrderPricingOptions): string {
 
   if (typeof options.previousTotal === "number") {
     context.push(`Current total on record: ₹${options.previousTotal}`);
+  }
+  if (typeof options.previousDeliveryCharge === "number") {
+    context.push(
+      `Current delivery charge on record: ₹${options.previousDeliveryCharge}`,
+    );
   }
   if (previousDraft) {
     context.push(

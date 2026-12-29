@@ -541,6 +541,9 @@ export async function approveOrderUdhaar(_db, orderId) {
   }
   if (order.paymentMode !== "udhaar") throw new Error("Order is not an udhaar order");
   if (order.udhaarStatus === "approved") return cloneOrder(order);
+  if (order.udhaarStatus === "rejected") {
+    throw new Error("Rejected udhaar order cannot be approved");
+  }
   insertKhataEntry(
     _db,
     {

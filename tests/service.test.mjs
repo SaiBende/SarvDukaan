@@ -390,6 +390,29 @@ test("service scenarios", async (t) => {
     assert.match(lastCustomer(state), /UPI/);
     assert.match(lastShop(state), /reject kar diya/i);
 
+    // Bare "khata"/"udhaar" after rejection should not be answered as a khata
+    // balance query; the customer still needs to choose COD or UPI. Explicit
+    // balance questions keep working without a model call.
+    const extractionsBeforeRejectedQueries = state.extractionCalls.length;
+    state = await send({ body: "khata" });
+    assert.equal(state.orders[0].udhaarStatus, "rejected");
+    assert.equal(state.extractionCalls.length, extractionsBeforeRejectedQueries);
+    assert.match(lastCustomer(state), /approve nahi/i);
+    assert.match(lastCustomer(state), /COD/);
+    assert.match(lastCustomer(state), /UPI/);
+    state = await send({ body: "udhaar" });
+    assert.equal(state.extractionCalls.length, extractionsBeforeRejectedQueries);
+    assert.match(lastCustomer(state), /approve nahi/i);
+    state = await send({ body: "mera khata kitna hai" });
+    assert.equal(state.extractionCalls.length, extractionsBeforeRejectedQueries);
+    assert.match(lastCustomer(state), /khata balance/i);
+
+    // An already-rejected udhaar order cannot be approved later.
+    state = await send({ from: SHOPKEEPER, body: `approve #${ref}` });
+    assert.equal(state.orders[0].udhaarStatus, "rejected");
+    assert.equal(state.khataEntries.length, 0);
+    assert.match(lastShop(state), /reject ho chuka hai/i);
+
     const customersBeforeBlocked = customerMessages(state).length;
     state = await send({ from: SHOPKEEPER, body: `delivered #${ref}` });
     assert.equal(state.orders[0].status, "accepted");
@@ -755,30 +778,54 @@ test("service scenarios", async (t) => {
     assert.doesNotMatch(lastCustomer(state), /technical/i);
   });
 
-  await t.test("voice replies use Bulbul OGG/Opus and Mayura transliteration with text fallback", async () => {
+  await t.test("voice replies use Bulbul OGG/Opus, optional transliteration and text fallback", async () => {
+    // By default Hinglish voice replies skip Mayura transliteration to save a
+    // Sarvam call per reply; Bulbul receives the original Hinglish text.
     reset({ extractions: [fullOrder()] });
-    globalThis.__m2.transliterateQueue = ["आपका ऑर्डर कन्फर्म हो गया है"];
     let state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
     assert.equal(state.orders[0].status, "confirmed");
-    assert.ok(state.transliterateCalls.length >= 1);
-    assert.deepEqual(
-      {
-        source: state.transliterateCalls[0].sourceLanguage,
-        target: state.transliterateCalls[0].targetLanguage,
-      },
-      { source: "en-IN", target: "hi-IN" },
-    );
+    assert.equal(state.transliterateCalls.length, 0);
     assert.ok(
       state.ttsCalls.some(
         (call) =>
           call.languageCode === "hi-IN" &&
           call.speaker === "ritu_hi_customer" &&
-          call.outputCodec === "opus",
+          call.outputCodec === "opus" &&
+          /confirm ho gaya/i.test(call.text),
       ),
     );
-    assert.ok(
-      state.ttsCalls.some((call) => call.text === "आपका ऑर्डर कन्फर्म हो गया है"),
-    );
+    assert.ok(state.uploadCalls.length >= 1);
+
+    // Opting in restores Mayura transliteration before Bulbul synthesises.
+    const previousTransliteration = process.env.VOICE_TRANSLITERATION_ENABLED;
+    process.env.VOICE_TRANSLITERATION_ENABLED = "true";
+    try {
+      reset({ extractions: [fullOrder()] });
+      globalThis.__m2.transliterateQueue = ["आपका ऑर्डर कन्फर्म हो गया है"];
+      state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+      assert.equal(state.orders[0].status, "confirmed");
+      assert.ok(state.transliterateCalls.length >= 1);
+      assert.deepEqual(
+        {
+          source: state.transliterateCalls[0].sourceLanguage,
+          target: state.transliterateCalls[0].targetLanguage,
+        },
+        { source: "en-IN", target: "hi-IN" },
+      );
+      assert.ok(
+        state.ttsCalls.some((call) => call.text === "आपका ऑर्डर कन्फर्म हो गया है"),
+      );
+    } finally {
+      if (previousTransliteration === undefined) {
+        delete process.env.VOICE_TRANSLITERATION_ENABLED;
+      } else {
+        process.env.VOICE_TRANSLITERATION_ENABLED = previousTransliteration;
+      }
+    }
+
+    reset({ extractions: [fullOrder()] });
+    state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "confirmed");
     assert.ok(state.uploadCalls.length >= 1);
     assert.ok(
       state.uploadCalls.every(
@@ -1204,6 +1251,7 @@ test("service scenarios", async (t) => {
     assert.equal(messagesTo(state, OTHER_E164).length, 0);
     assert.match(lastShop(state), /sent \(1\)/i);
     assert.match(lastShop(state), /couldn't send 1 reminder/i);
+    assert.match(lastShop(state), /1 more customers remain/i);
     assert.ok(
       state.customers.find((row) => row.phone === CUSTOMER_E164).last_khata_reminder_at,
     );
@@ -1285,6 +1333,153 @@ test("service scenarios", async (t) => {
     assert.equal(messagesTo(state, seeded[1]).length, 1);
     assert.match(lastShop(state), /sent \(5\)/i);
     assert.match(lastShop(state), /1 more customers remain/i);
+  });
+
+  await t.test("khata reminder remaining includes failures in round-robin batches", async () => {
+    reset({ extractions: [] });
+    await seedKhataCustomer({
+      profileName: "Ravi",
+      entries: [{ type: "udhaar", amount: 170 }],
+    });
+    await seedKhataCustomer({
+      from: OTHER,
+      phone: OTHER_E164,
+      profileName: "Sita",
+      body: "मेरा खाता कितना है",
+      entries: [{ type: "udhaar", amount: 150 }],
+    });
+    const state = globalThis.__m2;
+    const previousReminder = "2026-12-28T06:00:00.000Z";
+    for (const customer of state.customers) {
+      customer.last_khata_reminder_at = previousReminder;
+    }
+    clearOutbound(state);
+    state.failSendTo = OTHER_E164;
+    const after = await send({ from: SHOPKEEPER, body: "remind khata all please" });
+    assert.equal(messagesTo(after, CUSTOMER_E164).length, 1);
+    assert.equal(messagesTo(after, OTHER_E164).length, 0);
+    assert.match(lastShop(after), /sent \(1\)/i);
+    assert.match(lastShop(after), /couldn't send 1 reminder/i);
+    assert.match(lastShop(after), /1 more customers remain/i);
+    // The failed round-robin target keeps its old timestamp so the next
+    // rotation picks it again.
+    assert.equal(
+      after.customers.find((row) => row.phone === OTHER_E164).last_khata_reminder_at,
+      previousReminder,
+    );
+    assert.notEqual(
+      after.customers.find((row) => row.phone === CUSTOMER_E164).last_khata_reminder_at,
+      previousReminder,
+    );
+  });
+
+  await t.test("reprice keeps previous delivery charge and requires correction on mismatch", async () => {
+    const repriceSameDelivery = {
+      items: [
+        { position: 0, available: true, unitPrice: 60, note: null, substitute: null },
+        { position: 1, available: true, unitPrice: 30, note: null, substitute: null },
+      ],
+      deliveryCharge: null,
+      total: 170,
+      unclear: [],
+    };
+    reset({
+      extractions: [fullOrder()],
+      pricing: [pricingResponse(170, 20)],
+    });
+    let state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    state = await send({ from: SHOPKEEPER, body: "Sab hai, total 170" });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(state.orders[0].deliveryCharge, 20);
+    assert.equal(state.pricingCalls[0].previousDeliveryCharge, null);
+
+    state = await send({ body: "galat hai" });
+    assert.equal(state.orders[0].status, "confirmed");
+
+    // Reprice that omits delivery charge: previous ₹20 is preserved, so a
+    // different implied delivery amount becomes a mismatch question instead of
+    // silently replacing the delivery charge.
+    state.pricingQueue.push({
+      items: [
+        { position: 0, available: true, unitPrice: 60, note: null, substitute: null },
+        { position: 1, available: true, unitPrice: 30, note: null, substitute: null },
+      ],
+      deliveryCharge: null,
+      total: 160,
+      unclear: [],
+    });
+    state = await send({ from: SHOPKEEPER, body: "total 160" });
+    assert.equal(state.orders[0].status, "confirmed");
+    assert.equal(state.pricingCalls.at(-1).previousDeliveryCharge, 20);
+    assert.match(lastShop(state), /170/);
+    assert.match(lastShop(state), /160/);
+
+    // Correct total with the same preserved delivery charge prices the order.
+    state.pricingQueue.push(repriceSameDelivery);
+    state = await send({ from: SHOPKEEPER, body: "sorry, total 170" });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(state.orders[0].deliveryCharge, 20);
+    assert.equal(state.orders[0].total, 170);
+    assert.equal(state.pricingCalls.at(-1).previousDeliveryCharge, 20);
+
+    // First-time pricing still derives an omitted delivery charge from total -
+    // subtotal.
+    reset({ extractions: [fullOrder()], pricing: [] });
+    state = await send({ body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, COD" });
+    state.pricingQueue.push({
+      items: [
+        { position: 0, available: true, unitPrice: 60, note: null, substitute: null },
+        { position: 1, available: true, unitPrice: 30, note: null, substitute: null },
+      ],
+      deliveryCharge: null,
+      total: 170,
+      unclear: [],
+    });
+    state = await send({ from: SHOPKEEPER, body: "Sab hai, total 170" });
+    assert.equal(state.orders[0].status, "priced");
+    assert.equal(state.orders[0].deliveryCharge, 20);
+    assert.equal(state.pricingCalls[0].previousDeliveryCharge, null);
+  });
+
+  await t.test("multiple clarifying questions use one batched Mayura call", async () => {
+    reset({
+      extractions: [
+        draft({
+          items: [{ name: "atta", quantity: 2, unit: "kg", note: null }],
+          unclear: ["How much atta do you want?", "Which brand of atta?"],
+          deliveryAddress: "12 MG Road, Pune 411001",
+          paymentMode: "cash",
+        }),
+      ],
+    });
+    globalThis.__m2.translateQueue = ["आटा कितना चाहिए?\nआटा का कौन सा ब्रांड?"];
+    const state = await send({ body: "2 किलो आटा चाहिए, 12 MG Road Pune, COD" });
+    assert.equal(state.orders[0].status, "draft");
+    assert.equal(state.translateCalls.length, 1);
+    assert.match(state.translateCalls[0].text, /^1\. How much atta do you want\?/);
+    assert.match(state.translateCalls[0].text, /\n2\. Which brand of atta\?$/);
+    assert.deepEqual(state.orders[0].pendingQuestions, [
+      "आटा कितना चाहिए?",
+      "आटा का कौन सा ब्रांड?",
+    ]);
+  });
+
+  await t.test("negated payment text resolves to the positive choice during checkout", async () => {
+    reset({
+      extractions: [
+        draft({
+          items: structuredClone(ITEMS),
+          deliveryAddress: "12 MG Road, Pune 411001",
+          paymentMode: null,
+        }),
+      ],
+    });
+    const state = await send({
+      body: "2 kg atta aur 1 Parle-G, 12 MG Road Pune, khata nahi, UPI",
+    });
+    assert.equal(state.orders[0].status, "confirmed");
+    assert.equal(state.orders[0].paymentMode, "upi");
+    assert.equal(state.extractionCalls.length, 1);
   });
 
   await t.test("khata summary answers before pricing without hijacking pricing replies", async () => {

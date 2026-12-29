@@ -37,4 +37,6 @@ export const serverEnv = {
   supabasePublishableKey: () => optional("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"),
   mediaBucket: () => optional("SUPABASE_MEDIA_BUCKET") ?? "sarvdukaan-media",
   voiceRepliesEnabled: () => optionalBoolean("VOICE_REPLIES_ENABLED", true),
+  voiceTransliterationEnabled: () =>
+    optionalBoolean("VOICE_TRANSLITERATION_ENABLED", false),
 } as const;

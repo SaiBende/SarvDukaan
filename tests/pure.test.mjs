@@ -7,9 +7,11 @@ import {
   MAX_INBOUND_MEDIA,
   MAX_INBOUND_TEXT_LENGTH,
   MAX_ORDER_ADDRESS_LENGTH,
+  MAX_ORDER_DELIVERY_TIME_LENGTH,
   MAX_ORDER_ITEM_NAME_LENGTH,
   MAX_ORDER_QUESTION_LENGTH,
   MAX_ORDER_QUESTIONS,
+  MAX_TTS_TEXT_LENGTH,
   MAX_WHATSAPP_CHUNKS,
   MAX_WHATSAPP_MESSAGE_LENGTH,
 } from "@/lib/orders/limits";
@@ -25,6 +27,8 @@ import {
   orderRef,
   parseKhataReminderCommand,
   parseShopkeeperCommand,
+  sanitizeDeliveryAddress,
+  validateDeliveryTime,
 } from "@/lib/orders/guards";
 import {
   buildItemGuardQuestions,
@@ -68,6 +72,7 @@ import { mergeOrderPricing, resolveOrderPricing } from "@/lib/orders/pricing";
 import {
   normalizeOrderDraft,
   normalizeOrderPricing,
+  normalizePaymentMode,
   OrderTooManyItemsError,
 } from "@/lib/orders/schemas";
 import { sanitizeSpeechText, voiceProfileFor } from "@/lib/orders/voice-reply";
@@ -79,7 +84,11 @@ import {
   sanitizeWebhookPayload,
   truncateText,
 } from "@/lib/privacy";
-import { parseTwilioWhatsAppPayload } from "@/lib/twilio/inbound";
+import {
+  hasInboundMessageContent,
+  isTwilioStatusCallback,
+  parseTwilioWhatsAppPayload,
+} from "@/lib/twilio/inbound";
 import { splitWhatsAppText } from "@/lib/twilio/message";
 
 const LANGUAGES = ["hinglish", "hindi", "marathi", "english"];
@@ -93,6 +102,7 @@ test("privacy: webhook audit payload keeps allowlisted metadata only", () => {
     MessageStatus: "received",
     NumMedia: "0",
     NumSegments: "1",
+    ChannelTo: "whatsapp:+919876543210",
     Body: "2 kg atta, 12 MG Road, COD",
     ProfileName: "Ravi Kumar",
     From: "whatsapp:+919876543210",
@@ -110,6 +120,7 @@ test("privacy: webhook audit payload keeps allowlisted metadata only", () => {
     NumMedia: "0",
     NumSegments: "1",
   });
+  assert.equal("ChannelTo" in payload, false);
   assert.equal("Body" in payload, false);
   assert.equal("ProfileName" in payload, false);
   assert.equal("From" in payload, false);
@@ -132,6 +143,14 @@ test("privacy: phone/email redaction, profile names and safe slicing", () => {
   assert.equal(sanitizeProfileName("   "), null);
   assert.equal(sanitizeProfileName(undefined), null);
   assert.equal(sanitizeProfileName("x".repeat(120)).length, 80);
+  const emojiProfile = sanitizeProfileName("x".repeat(79) + "😀");
+  assert.equal(emojiProfile.length, 79);
+  assert.doesNotMatch(emojiProfile, /[\uD800-\uDBFF]$/);
+  const emojiMetadata = sanitizeWebhookPayload({
+    MessageSid: "SM" + "x".repeat(197) + "😀",
+  });
+  assert.equal(emojiMetadata.MessageSid.length, 199);
+  assert.doesNotMatch(emojiMetadata.MessageSid, /[\uD800-\uDBFF]$/);
 
   assert.equal(safeSlice("a😀b", 2), "a");
   assert.equal(safeSlice("a😀b", 3), "a😀");
@@ -170,6 +189,35 @@ test("inbound parser caps body, profile name and media attachments", () => {
     body: "",
     media: [],
   });
+  assert.equal(hasInboundMessageContent(minimal), false);
+  assert.equal(hasInboundMessageContent({ ...minimal, body: "hi" }), true);
+  assert.equal(
+    hasInboundMessageContent({
+      ...minimal,
+      media: [{ url: "https://api.twilio.com/media", contentType: "audio/ogg" }],
+    }),
+    true,
+  );
+
+  assert.equal(
+    isTwilioStatusCallback({ MessageSid: "SM1", MessageStatus: "delivered" }),
+    true,
+  );
+  assert.equal(
+    isTwilioStatusCallback({ MessageSid: "SM1", SmsStatus: "delivered" }),
+    true,
+  );
+  assert.equal(isTwilioStatusCallback({ MessageType: "status" }), true);
+  assert.equal(
+    isTwilioStatusCallback({
+      MessageSid: "SM1",
+      From: "whatsapp:+91",
+      MessageStatus: "received",
+      SmsStatus: "received",
+      Body: "hi",
+    }),
+    false,
+  );
 });
 
 test("async: withTimeout passes results through and rejects slow work", async () => {
@@ -255,10 +303,24 @@ test("guards: order refs and shopkeeper commands", () => {
     ref: "AB12CD",
   });
 
+  assert.deepEqual(parseShopkeeperCommand("उधार नहीं #AB12CD"), {
+    actions: ["reject_udhaar"],
+    ref: "AB12CD",
+  });
+  assert.deepEqual(parseShopkeeperCommand("डिलीवरी हो गई #AB12CD"), {
+    actions: ["deliver"],
+    ref: "AB12CD",
+  });
+
   // Pricing replies are not commands.
   assert.equal(parseShopkeeperCommand("Sab hai, total 170"), null);
   assert.equal(parseShopkeeperCommand("atta 60, Parle-G 30, total 90"), null);
   assert.equal(parseShopkeeperCommand("delivery 20, total 170"), null);
+  assert.equal(parseShopkeeperCommand("delivery 20, total 170 #AB12CD"), null);
+  assert.equal(parseShopkeeperCommand("udhaar nahi, total 170"), null);
+  assert.equal(parseShopkeeperCommand("udhaar nahi, total 170 #AB12CD"), null);
+  assert.equal(parseShopkeeperCommand("उधार नहीं, कुल 170"), null);
+  assert.equal(parseShopkeeperCommand("डिलीवरी 20, total 170"), null);
   assert.equal(parseShopkeeperCommand("x".repeat(201) + " delivered"), null);
 });
 
@@ -589,6 +651,25 @@ test("khata guards: history, shopkeeper summary and reminder commands", () => {
     all: false,
     phoneSuffix: "3210",
   });
+  assert.deepEqual(parseKhataReminderCommand("remind khata 98765 43210"), {
+    all: false,
+    phoneSuffix: "9876543210",
+  });
+  // Mixed "all" + number and multiple numbers are ambiguous.
+  assert.equal(parseKhataReminderCommand("remind khata all 2026"), null);
+  assert.equal(parseKhataReminderCommand("remind khata all 9876543210"), null);
+  assert.equal(
+    parseKhataReminderCommand("remind khata 9876543210 9123456789"),
+    null,
+  );
+  assert.equal(
+    parseKhataReminderCommand("remind khata 9876543210, 9123456789"),
+    null,
+  );
+  assert.equal(
+    parseKhataReminderCommand("remind khata 9876543210 and 9123456789"),
+    null,
+  );
 
   for (const text of [
     "khata summary",
@@ -949,4 +1030,494 @@ test("conversation: substitutions, speech, photo and translation helpers cover a
   assert.equal(voiceProfileFor("hindi").speaker, "ritu_hi_customer");
   assert.equal(voiceProfileFor("marathi").languageCode, "mr-IN");
   assert.equal(voiceProfileFor("english").languageCode, "en-IN");
+  const emojiSpeech = sanitizeSpeechText(
+    "a".repeat(MAX_TTS_TEXT_LENGTH - 1) + "😀b",
+    "hinglish",
+  );
+  assert.ok(emojiSpeech.length <= MAX_TTS_TEXT_LENGTH);
+  assert.doesNotMatch(emojiSpeech, /[\uD800-\uDBFF]$/);
+});
+
+test("schemas: payment normalisation is negation-aware", () => {
+  const cases = [
+    ["COD", "cash"],
+    ["cash on delivery", "cash"],
+    ["pay on delivery", "cash"],
+    ["UPI", "upi"],
+    ["Google Pay", "upi"],
+    ["phone pe", "upi"],
+    ["pay now", "upi"],
+    ["pay later", "udhaar"],
+    ["baad mein", "udhaar"],
+    ["khata", "udhaar"],
+    ["उधार", "udhaar"],
+    ["khata nahi, upi", "upi"],
+    ["cash nahi, upi", "upi"],
+    ["udhaar nahi, COD", "cash"],
+    ["UPI nahi, cash", "cash"],
+    ["no cash, upi", "upi"],
+    ["not cash, upi", "upi"],
+    ["nahi, upi", "upi"],
+    ["khata nahi upi", "upi"],
+    ["khata nahi", null],
+    ["cash nahi", null],
+    ["credit card", null],
+    ["card", null],
+    ["later", null],
+    ["after", null],
+    ["", null],
+    ["something unclear", null],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(normalizePaymentMode(input), expected, input);
+  }
+  const draft = normalizeOrderDraft({
+    items: [],
+    unclear: [],
+    paymentMode: "khata nahi, UPI",
+  });
+  assert.equal(draft.paymentMode, "upi");
+});
+
+test("guards: delivery-time limit matches schema and address slicing is surrogate-safe", () => {
+  const prefix = "tomorrow ";
+  const atLimit =
+    prefix + "x".repeat(MAX_ORDER_DELIVERY_TIME_LENGTH - prefix.length);
+  assert.equal(atLimit.length, MAX_ORDER_DELIVERY_TIME_LENGTH);
+  assert.deepEqual(validateDeliveryTime(atLimit), {
+    value: atLimit,
+    invalid: false,
+  });
+  const overOldLimit = prefix + "x".repeat(81 - prefix.length);
+  assert.equal(validateDeliveryTime(overOldLimit).invalid, false);
+  const tooLong =
+    prefix + "x".repeat(MAX_ORDER_DELIVERY_TIME_LENGTH - prefix.length + 1);
+  assert.equal(validateDeliveryTime(tooLong).invalid, true);
+  assert.deepEqual(validateDeliveryTime("ASAP"), { value: null, invalid: false });
+  assert.equal(validateDeliveryTime("kal shaam 7 baje").invalid, false);
+
+  const emojiAddress = sanitizeDeliveryAddress(
+    "a".repeat(MAX_ORDER_ADDRESS_LENGTH - 1) + "😀b",
+    null,
+  );
+  assert.ok(emojiAddress.length <= MAX_ORDER_ADDRESS_LENGTH);
+  assert.doesNotMatch(emojiAddress, /[\uD800-\uDBFF]$/);
+});
+
+test("pricing: reprice preserves when previousDeliveryCharge is supplied", () => {
+  const orderItems = [
+    {
+      id: "i1",
+      orderId: "o1",
+      name: "atta",
+      quantity: 2,
+      unit: "kg",
+      unitPrice: 60,
+      available: true,
+      note: null,
+      substitute: null,
+    },
+    {
+      id: "i2",
+      orderId: "o1",
+      name: "Parle-G",
+      quantity: 1,
+      unit: "packet",
+      unitPrice: 30,
+      available: true,
+      note: null,
+      substitute: null,
+    },
+  ];
+  const pricing = {
+    items: [
+      { position: 0, available: true, unitPrice: null, note: null, substitute: null },
+      { position: 1, available: true, unitPrice: null, note: null, substitute: null },
+    ],
+    deliveryCharge: null,
+    total: 170,
+    unclear: [],
+  };
+
+  const preserved = resolveOrderPricing(pricing, orderItems, 20);
+  assert.equal(preserved.ok, true);
+  if (preserved.ok) {
+    assert.equal(preserved.pricing.subtotal, 150);
+    assert.equal(preserved.pricing.deliveryCharge, 20);
+    assert.equal(preserved.pricing.total, 170);
+  }
+
+  const derived = resolveOrderPricing(pricing, orderItems);
+  assert.equal(derived.ok, true);
+  if (derived.ok) assert.equal(derived.pricing.deliveryCharge, 20);
+
+  const mismatch = resolveOrderPricing({ ...pricing, total: 160 }, orderItems, 20);
+  assert.equal(mismatch.ok, false);
+  if (!mismatch.ok) {
+    assert.deepEqual(mismatch.issues, [
+      { kind: "total_mismatch", computedTotal: 170, statedTotal: 160 },
+    ]);
+  }
+  const derivedChanged = resolveOrderPricing({ ...pricing, total: 160 }, orderItems);
+  assert.equal(derivedChanged.ok, true);
+  if (derivedChanged.ok) {
+    assert.equal(derivedChanged.pricing.deliveryCharge, 10);
+  }
+  const explicit = resolveOrderPricing(
+    { ...pricing, deliveryCharge: 15, total: 165 },
+    orderItems,
+    20,
+  );
+  assert.equal(explicit.ok, true);
+  if (explicit.ok) assert.equal(explicit.pricing.deliveryCharge, 15);
+});
+
+test("twilio media download: streamed byte cap and direct download are not stubbed", async () => {
+  const client = await import("../src/lib/twilio/client.ts");
+  let cancelled = false;
+  const overLimit = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.enqueue(new Uint8Array([4, 5, 6]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }),
+  );
+  await assert.rejects(
+    () => client.readResponseBytesWithLimit(overLimit, 5),
+    /exceeds the 5 byte limit/,
+  );
+  assert.equal(cancelled, true);
+
+  const ok = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3]));
+        controller.close();
+      },
+    }),
+  );
+  assert.deepEqual([...(await client.readResponseBytesWithLimit(ok, 3))], [1, 2, 3]);
+
+  const previousSid = process.env.TWILIO_ACCOUNT_SID;
+  const previousToken = process.env.TWILIO_AUTH_TOKEN;
+  const originalFetch = globalThis.fetch;
+  process.env.TWILIO_ACCOUNT_SID = "ACtest";
+  process.env.TWILIO_AUTH_TOKEN = "test-token";
+  let request = null;
+  globalThis.fetch = async (url, init) => {
+    request = { url, init };
+    return new Response(new Uint8Array([9, 8, 7]), {
+      status: 200,
+      headers: { "content-length": "3" },
+    });
+  };
+  try {
+    const file = await client.downloadTwilioMedia(
+      "https://api.twilio.com/media/ABC",
+      "image/jpeg",
+      "photo.jpg",
+    );
+    assert.equal(file.name, "photo.jpg");
+    assert.equal(file.type, "image/jpeg");
+    assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [9, 8, 7]);
+    assert.equal(request.url, "https://api.twilio.com/media/ABC");
+    assert.equal(
+      request.init.headers.Authorization,
+      `Basic ${Buffer.from("ACtest:test-token").toString("base64")}`,
+    );
+    assert.ok(request.init.signal instanceof AbortSignal);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousSid === undefined) delete process.env.TWILIO_ACCOUNT_SID;
+    else process.env.TWILIO_ACCOUNT_SID = previousSid;
+    if (previousToken === undefined) delete process.env.TWILIO_AUTH_TOKEN;
+    else process.env.TWILIO_AUTH_TOKEN = previousToken;
+  }
+});
+
+function createQueueDb(responses) {
+  const queue = [...responses];
+  const ops = [];
+  function nextResponse() {
+    return queue.shift() ?? { data: null, error: null };
+  }
+  function makeQuery(table) {
+    const op = { table, action: null, payload: null, filters: [], terminals: [] };
+    const builder = {
+      select() {
+        op.action ??= "select";
+        return builder;
+      },
+      insert(payload) {
+        op.action = "insert";
+        op.payload = structuredClone(payload);
+        return builder;
+      },
+      update(payload) {
+        op.action = "update";
+        op.payload = structuredClone(payload);
+        return builder;
+      },
+      delete() {
+        op.action = "delete";
+        return builder;
+      },
+      eq(column, value) {
+        op.filters.push([column, value]);
+        return builder;
+      },
+      in(column, values) {
+        op.filters.push([column, [...values]]);
+        return builder;
+      },
+      neq(column, value) {
+        op.filters.push([column, value]);
+        return builder;
+      },
+      order() {
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      range() {
+        return builder;
+      },
+      overrideTypes() {
+        return builder;
+      },
+      maybeSingle() {
+        op.terminals.push("maybeSingle");
+        ops.push(structuredClone(op));
+        return Promise.resolve(nextResponse());
+      },
+      single() {
+        op.terminals.push("single");
+        ops.push(structuredClone(op));
+        return Promise.resolve(nextResponse());
+      },
+      then(onFulfilled, onRejected) {
+        op.terminals.push("await");
+        ops.push(structuredClone(op));
+        return Promise.resolve(nextResponse()).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+  return { db: { from: (table) => makeQuery(table) }, ops };
+}
+
+test("db: unique-race fallbacks apply pending customer/shop updates", async () => {
+  const { ensureCustomer } = await import("../src/lib/db/customers.ts");
+  const { ensureShop } = await import("../src/lib/db/shops.ts");
+
+  const racedCustomer = {
+    id: "cust-1",
+    shop_id: "shop-1",
+    phone: "+919876543210",
+    name: null,
+    language: "hi-Latn-IN",
+    created_at: "t",
+    updated_at: "t",
+  };
+  const customerDb = createQueueDb([
+    { data: null, error: null },
+    {
+      data: null,
+      error: { code: "23505", message: "duplicate key value violates unique constraint" },
+    },
+    { data: racedCustomer, error: null },
+    {
+      data: { ...racedCustomer, name: "Ravi", language: "hi-IN" },
+      error: null,
+    },
+  ]);
+  const customer = await ensureCustomer(customerDb.db, {
+    shopId: "shop-1",
+    phone: "+919876543210",
+    name: "Ravi",
+    language: "hi-IN",
+  });
+  assert.equal(customer.name, "Ravi");
+  assert.equal(customer.language, "hi-IN");
+  const customerUpdate = customerDb.ops.find(
+    (op) => op.table === "customers" && op.action === "update",
+  );
+  assert.deepEqual(customerUpdate.payload, { name: "Ravi", language: "hi-IN" });
+  assert.deepEqual(customerUpdate.filters, [["id", "cust-1"]]);
+
+  const racedShop = {
+    id: "shop-1",
+    name: "SarvDukaan Kirana",
+    phone: "+919900000001",
+    language: "hi-Latn-IN",
+    delivery_charge: 0,
+    created_at: "t",
+    updated_at: "t",
+  };
+  const shopDb = createQueueDb([
+    { data: null, error: null },
+    {
+      data: null,
+      error: { code: "23505", message: "duplicate key value violates unique constraint" },
+    },
+    { data: racedShop, error: null },
+    { data: { ...racedShop, language: "mr-IN" }, error: null },
+  ]);
+  const shop = await ensureShop(shopDb.db, {
+    phone: "+919900000001",
+    name: "SarvDukaan Kirana",
+    language: "mr-IN",
+  });
+  assert.equal(shop.language, "mr-IN");
+  const shopUpdate = shopDb.ops.find(
+    (op) => op.table === "shops" && op.action === "update",
+  );
+  assert.deepEqual(shopUpdate.payload, { language: "mr-IN" });
+  assert.deepEqual(shopUpdate.filters, [["id", "shop-1"]]);
+});
+
+test("db: recordOrderPayment orders writes, compensates khata failure and repairs paid rows", async () => {
+  const { recordOrderPayment } = await import("../src/lib/db/orders.ts");
+
+  const orderRow = {
+    id: "order-1",
+    shop_id: "shop-1",
+    customer_id: "cust-1",
+    status: "accepted",
+    delivery_charge: 20,
+    total: 170,
+    payment_mode: "udhaar",
+    delivery_address: "12 MG Road, Pune",
+    delivery_time: null,
+    pending_questions: [],
+    pricing_draft: null,
+    delivered_at: null,
+    payment_status: "udhaar",
+    payment_recorded_at: "2026-12-28T06:00:00.000Z",
+    udhaar_status: "approved",
+    created_at: "t",
+    updated_at: "t",
+  };
+  const paidRow = {
+    ...orderRow,
+    payment_status: "paid",
+    payment_recorded_at: "2026-12-29T06:00:00.000Z",
+  };
+
+  const successDb = createQueueDb([
+    { data: orderRow, error: null },
+    { data: paidRow, error: null },
+    { error: null },
+    { data: [], error: null },
+  ]);
+  const paid = await recordOrderPayment(successDb.db, "order-1");
+  assert.equal(paid.paymentStatus, "paid");
+  const actions = successDb.ops.map((op) => `${op.table}:${op.action}`);
+  assert.ok(actions.indexOf("orders:update") < actions.indexOf("khata_entries:insert"));
+  assert.equal(
+    successDb.ops.find((op) => op.table === "khata_entries").payload.type,
+    "payment",
+  );
+
+  const failureDb = createQueueDb([
+    { data: orderRow, error: null },
+    { data: paidRow, error: null },
+    { error: { code: "500", message: "khata write failed" } },
+    { error: null },
+  ]);
+  await assert.rejects(
+    () => recordOrderPayment(failureDb.db, "order-1"),
+    /khata write failed/,
+  );
+  const revert = failureDb.ops.find(
+    (op) =>
+      op.table === "orders" &&
+      op.action === "update" &&
+      op.payload.payment_status === "udhaar",
+  );
+  assert.ok(revert);
+  assert.equal(revert.payload.payment_recorded_at, orderRow.payment_recorded_at);
+
+  const repairDb = createQueueDb([
+    { data: paidRow, error: null },
+    { error: null },
+    { data: [], error: null },
+  ]);
+  const repaired = await recordOrderPayment(repairDb.db, "order-1");
+  assert.equal(repaired.paymentStatus, "paid");
+  assert.equal(
+    repairDb.ops.filter((op) => op.table === "orders" && op.action === "update")
+      .length,
+    0,
+  );
+  assert.equal(repairDb.ops.filter((op) => op.table === "khata_entries").length, 1);
+});
+
+test("db: addItemsToConfirmedOrder returns the touched fresh order row", async () => {
+  const { addItemsToConfirmedOrder } = await import("../src/lib/db/orders.ts");
+  const currentOrder = {
+    id: "order-1",
+    shop_id: "shop-1",
+    customer_id: "cust-1",
+    status: "confirmed",
+    delivery_charge: 0,
+    total: null,
+    payment_mode: "cash",
+    delivery_address: "12 MG Road, Pune",
+    delivery_time: null,
+    pending_questions: [],
+    pricing_draft: null,
+    delivered_at: null,
+    payment_status: "pending",
+    payment_recorded_at: null,
+    udhaar_status: null,
+    created_at: "t",
+    updated_at: "old",
+  };
+  const existingItem = {
+    id: "item-1",
+    order_id: "order-1",
+    name: "atta",
+    quantity: 2,
+    unit: "kg",
+    unit_price: null,
+    available: null,
+    note: null,
+    substitute: null,
+    position: 0,
+    created_at: "t",
+  };
+  const insertedItem = {
+    ...existingItem,
+    id: "item-2",
+    name: "doodh",
+    quantity: 1,
+    unit: "litre",
+    position: 1,
+  };
+  const db = createQueueDb([
+    { data: currentOrder, error: null },
+    { data: [existingItem], error: null },
+    { data: [insertedItem], error: null },
+    { data: { ...currentOrder, updated_at: "new" }, error: null },
+    { data: [existingItem, insertedItem], error: null },
+  ]);
+  const updated = await addItemsToConfirmedOrder(db.db, {
+    orderId: "order-1",
+    items: [{ name: "doodh", quantity: 1, unit: "litre", note: null }],
+  });
+  assert.equal(updated.updatedAt, "new");
+  assert.deepEqual(
+    updated.items.map((item) => [item.name, item.quantity]),
+    [
+      ["atta", 2],
+      ["doodh", 1],
+    ],
+  );
 });

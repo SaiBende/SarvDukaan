@@ -1,3 +1,8 @@
+import { safeSlice } from "@/lib/privacy";
+import {
+  MAX_ORDER_ADDRESS_LENGTH,
+  MAX_ORDER_DELIVERY_TIME_LENGTH,
+} from "./limits";
 import { normalizePaymentMode, type OrderItemDraft } from "./schemas";
 
 /** Short, human-friendly order reference shown in customer and shopkeeper messages. */
@@ -51,7 +56,7 @@ const ADDRESS_UNIT_PREFIX_RE =
 function cleanAddress(value: string | null | undefined): string | null {
   if (!value) return null;
   const trimmed = value.replace(/\s+/g, " ").trim();
-  return trimmed.length > 0 ? trimmed.slice(0, 500) : null;
+  return trimmed.length > 0 ? safeSlice(trimmed, MAX_ORDER_ADDRESS_LENGTH) : null;
 }
 
 /**
@@ -136,7 +141,9 @@ export function validateDeliveryTime(
   const cleaned = cleanAddress(raw);
   if (!cleaned) return { value: null, invalid: false };
   if (ASAP_RE.test(cleaned)) return { value: null, invalid: false };
-  if (cleaned.length > 80) return { value: null, invalid: true };
+  if (cleaned.length > MAX_ORDER_DELIVERY_TIME_LENGTH) {
+    return { value: null, invalid: true };
+  }
   if (IMPOSSIBLE_TIME_RE.test(cleaned)) return { value: null, invalid: true };
   if (!TIME_PATTERN_RE.test(cleaned)) return { value: null, invalid: true };
   return { value: cleaned, invalid: false };
@@ -370,10 +377,17 @@ export interface ShopkeeperCommand {
 // "udhaar" + a request to approve in Hindi/Marathi.
 const APPROVE_UDHAAR_RE =
   /\b(?:approve|approved|approval)\b|\b(?:udhaar|udhar|khata)\s+(?:ok|okay|theek|thik|haan|han|yes|chalega|done)\b|उधार(?:ी)?\s*(?:ठीक|हाँ|हां|होय|मंजूर|स्वीकार)|(?:मंजूर|स्वीकार)/iu;
-const REJECT_UDHAAR_RE =
-  /\b(?:reject|rejected|decline|declined)\b|\b(?:udhaar|udhar|khata)\s+(?:nahi|nahin|na|cancel)\b|\b(?:nahi|nahin|na|cancel|reject)\s+(?:udhaar|udhar|khata)\b|उधार(?:ी)?\s*(?:नहीं|ना|नको|नकार|अस्वीकार|रद्द|नाही|नामंजूर)|(?:नाकार|नामंजूर|अस्वीकार)/iu;
+// Explicit rejection verbs are unambiguous commands. Negated phrases like
+// "udhaar nahi" also appear in pricing replies ("udhaar nahi, total 170"), so
+// they only count when the message is shaped like a command (no pricing text).
+const EXPLICIT_REJECT_RE =
+  /\b(?:reject|rejected|decline|declined)\b|(?:नकार|नाकार|नामंजूर|अस्वीकार)/iu;
+const UDHAAR_REJECT_PHRASE_RE =
+  /\b(?:udhaar|udhar|khata)\s+(?:nahi|nahin|na|cancel)\b|\b(?:nahi|nahin|na|cancel)\s+(?:udhaar|udhar|khata)\b|उधार(?:ी)?\s*(?:नहीं|ना|नको|नाही|रद्द)|(?:नहीं|ना|नको|नाही)\s*उधार(?:ी)?/iu;
+const PRICING_TEXT_HINT_RE =
+  /\d|₹|\b(?:total|rupees?|rupaye?|rs|price|charge|delivery|available|stock|subtotal)\b|(?:कुल|दाम|कीमत|किंमत|उपलब्ध|डिलीवरी|डिलिव्हरी|चार्ज)/iu;
 const DELIVERED_RE =
-  /\bdeliver(?:ed)?\b|\bdelivery\s+(?:done|complete|completed|ho\s+gayi|ho\s+gaya|kar\s+diya|kar\s+di)\b|डिलीवर|पहुंचा|पहुँचा|पहोचव|पोहोचव|पोहोचले|पोहोचली/iu;
+  /\bdeliver(?:ed)?\b|\bdelivery\s+(?:done|complete|completed|ho\s+gayi|ho\s+gaya|kar\s+diya|kar\s+di)\b|डिलीवर(?!ी)|डिलीवरी\s*(?:हो\s*गई|हो\s*गया|हो\s*गयी|कर\s*दी|कर\s*दिया)|पहुंचा|पहुँचा|पहोचव|पोहोचव|पोहोचले|पोहोचली/iu;
 const PAYMENT_RE =
   /\b(?:paid|payment\s+(?:received|recieved|done|complete|completed|mil\s+gaya|mil\s+gayi|ho\s+gaya|ho\s+gayi)|received\s+payment|cash\s+received|upi\s+received|paisa\s+mil\s+gaya|paise\s+mil\s+gaye|paisa\s+aa\s+gaya|paise\s+aa\s+gaye)\b|पेमेंट\s*(?:मिल|हो\s*गया|हो\s*गई)|भुगतान\s*(?:मिल|हो\s*गया|हो\s*गई)|पैसे\s*(?:मिल|आ)\s*गए|पैसे\s*मिळाले|पेमेंट\s*मिळाले/iu;
 
@@ -387,7 +401,11 @@ export function parseShopkeeperCommand(text: string): ShopkeeperCommand | null {
   if (!trimmed || trimmed.length > 200) return null;
 
   const actions: ShopkeeperAction[] = [];
-  const reject = REJECT_UDHAAR_RE.test(trimmed);
+  const withoutRef = trimmed.replace(/#\s*[a-z0-9]{4,8}\b/gi, " ");
+  const reject =
+    EXPLICIT_REJECT_RE.test(trimmed) ||
+    (UDHAAR_REJECT_PHRASE_RE.test(trimmed) &&
+      !PRICING_TEXT_HINT_RE.test(withoutRef));
   const approve = !reject && APPROVE_UDHAAR_RE.test(trimmed);
   if (reject) actions.push("reject_udhaar");
   if (approve) actions.push("approve_udhaar");
@@ -560,18 +578,25 @@ export function parseKhataReminderCommand(
   }
 
   const all = KHATA_REMINDER_ALL_RE.test(trimmed);
-  const compact = trimmed.replace(/[\s\-().]/g, "");
-  let phoneSuffix: string | null = null;
-  const match = /\d{4,15}/.exec(compact);
-  if (match) {
-    let digits = match[0];
-    if (digits.length > 10) digits = digits.slice(-10);
-    phoneSuffix = digits;
-  }
 
-  // A specific phone target wins if both an "all" word and digits appear.
-  if (phoneSuffix) return { all: false, phoneSuffix };
-  return { all, phoneSuffix: null };
+  // Treat a single formatted phone number (for example "+91 98765 43210") as
+  // one candidate while keeping separately delimited numbers apart. Multiple
+  // numbers, or a number mixed with "all", are ambiguous and should not turn
+  // into a reminder for an accidental suffix such as a year ("all 2026").
+  const removeRef = /#[a-z0-9]{4,8}\b/gi;
+  const withoutRef = trimmed.replace(removeRef, " ");
+  const candidates = [...withoutRef.matchAll(/\+?\d(?:[\s\-().]*\d)*/g)]
+    .map((match) => match[0].replace(/\D/g, ""))
+    .filter((digits) => digits.length >= 4);
+
+  if (all && candidates.length > 0) return null;
+  if (candidates.length > 1) return null;
+  if (candidates.length === 0) return { all, phoneSuffix: null };
+
+  let digits = candidates[0];
+  if (digits.length > 15) return null;
+  if (digits.length > 10) digits = digits.slice(-10);
+  return { all: false, phoneSuffix: digits };
 }
 
 export interface ExistingOrderItemForMerge {

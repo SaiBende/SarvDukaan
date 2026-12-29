@@ -179,63 +179,185 @@ function normalizeOptionalText(value: unknown, lowerCase = false): unknown {
   return lowerCase ? trimmed.toLowerCase() : trimmed;
 }
 
+const PAYMENT_NEGATIONS = new Set([
+  "nahi",
+  "nahin",
+  "nhi",
+  "na",
+  "mat",
+  "bina",
+  "no",
+  "not",
+  "never",
+  "without",
+  "dont",
+  "cancel",
+  "नहीं",
+  "ना",
+  "नको",
+  "नाही",
+  "मत",
+  "बिना",
+]);
+
+const PAYMENT_KEYWORDS: ReadonlyArray<{
+  mode: DraftPaymentMode;
+  tokens: readonly string[];
+}> = [
+  { mode: "cash", tokens: ["cod"] },
+  { mode: "cash", tokens: ["cash"] },
+  { mode: "cash", tokens: ["ondelivery"] },
+  { mode: "cash", tokens: ["cashondelivery"] },
+  { mode: "cash", tokens: ["payondelivery"] },
+  { mode: "cash", tokens: ["on", "delivery"] },
+  { mode: "cash", tokens: ["नकद"] },
+  { mode: "cash", tokens: ["कैश"] },
+  { mode: "udhaar", tokens: ["udhaar"] },
+  { mode: "udhaar", tokens: ["udhar"] },
+  { mode: "udhaar", tokens: ["udhari"] },
+  { mode: "udhaar", tokens: ["khata"] },
+  { mode: "udhaar", tokens: ["khatha"] },
+  { mode: "udhaar", tokens: ["khatabook"] },
+  { mode: "udhaar", tokens: ["paylater"] },
+  { mode: "udhaar", tokens: ["pay", "later"] },
+  { mode: "udhaar", tokens: ["baadme"] },
+  { mode: "udhaar", tokens: ["baadmein"] },
+  { mode: "udhaar", tokens: ["baad", "me"] },
+  { mode: "udhaar", tokens: ["baad", "mein"] },
+  { mode: "udhaar", tokens: ["उधार"] },
+  { mode: "udhaar", tokens: ["उधारी"] },
+  { mode: "udhaar", tokens: ["खाता"] },
+  { mode: "udhaar", tokens: ["खाते"] },
+  { mode: "upi", tokens: ["upi"] },
+  { mode: "upi", tokens: ["paynow"] },
+  { mode: "upi", tokens: ["pay", "now"] },
+  { mode: "upi", tokens: ["paybefore"] },
+  { mode: "upi", tokens: ["pay", "before"] },
+  { mode: "upi", tokens: ["prepaid"] },
+  { mode: "upi", tokens: ["gpay"] },
+  { mode: "upi", tokens: ["g", "pay"] },
+  { mode: "upi", tokens: ["googlepay"] },
+  { mode: "upi", tokens: ["google", "pay"] },
+  { mode: "upi", tokens: ["phonepe"] },
+  { mode: "upi", tokens: ["phone", "pe"] },
+  { mode: "upi", tokens: ["paytm"] },
+  { mode: "upi", tokens: ["scan"] },
+  { mode: "upi", tokens: ["qr"] },
+  { mode: "upi", tokens: ["online"] },
+  { mode: "upi", tokens: ["onlinepay"] },
+  { mode: "upi", tokens: ["onlinepayment"] },
+  { mode: "upi", tokens: ["payonline"] },
+  { mode: "upi", tokens: ["pay", "online"] },
+  { mode: "upi", tokens: ["online", "pay"] },
+  { mode: "upi", tokens: ["online", "payment"] },
+  { mode: "upi", tokens: ["यूपीआई"] },
+];
+
+interface PaymentKeywordMatch {
+  mode: DraftPaymentMode;
+  start: number;
+  end: number;
+}
+
+function tokenizePaymentClauses(value: string): string[][] {
+  return value
+    .toLowerCase()
+    .replace(/[’']/g, "")
+    .split(/[,.!?;:\n/|]+/u)
+    .map((clause) => clause.match(/[a-z0-9]+|[\u0900-\u097F]+/gu) ?? [])
+    .filter((tokens) => tokens.length > 0);
+}
+
+function findPaymentKeywordMatches(tokens: readonly string[]): PaymentKeywordMatch[] {
+  const matches: PaymentKeywordMatch[] = [];
+  for (const keyword of PAYMENT_KEYWORDS) {
+    for (
+      let start = 0;
+      start + keyword.tokens.length <= tokens.length;
+      start += 1
+    ) {
+      let matchesSequence = true;
+      for (let index = 0; index < keyword.tokens.length; index += 1) {
+        if (tokens[start + index] !== keyword.tokens[index]) {
+          matchesSequence = false;
+          break;
+        }
+      }
+      if (matchesSequence) {
+        matches.push({
+          mode: keyword.mode,
+          start,
+          end: start + keyword.tokens.length - 1,
+        });
+      }
+    }
+  }
+  return matches;
+}
+
+function isNegatedPaymentMatch(
+  tokens: readonly string[],
+  match: PaymentKeywordMatch,
+  covered: ReadonlySet<number>,
+): boolean {
+  const after = tokens[match.end + 1];
+  if (after && PAYMENT_NEGATIONS.has(after)) return true;
+
+  const before = tokens[match.start - 1];
+  if (!before || !PAYMENT_NEGATIONS.has(before)) return false;
+
+  // "khata nahi upi": the negation belongs to the earlier keyword, so UPI is
+  // still a positive choice. Only treat a leading negation as negating this
+  // keyword when no earlier payment keyword is nearby in the same clause.
+  for (let index = match.start - 2; index >= 0 && index >= match.start - 4; index -= 1) {
+    if (covered.has(index)) return false;
+  }
+  return true;
+}
+
 /**
  * Maps common ways customers say payment preferences to the stored modes.
  * COD -> cash, UPI/pay now/pay before -> upi, udhaar/khata/pay later -> udhaar.
- * Card payments and vague timing words ("after", "before", "later") return
- * null so they cannot silently become udhaar/UPI.
+ * Negated mentions are ignored so phrases like "khata nahi, UPI" or
+ * "cash nahi, UPI" resolve to UPI instead of the rejected mode. Card payments
+ * and vague timing words ("after", "before", "later") return null so they
+ * cannot silently become udhaar/UPI.
  */
 export function normalizePaymentMode(value: unknown): DraftPaymentMode | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== "string") return null;
 
-  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (!normalized) return null;
-
+  const lowered = value.toLowerCase();
+  const compact = lowered.replace(/[^a-z0-9]/g, "");
   if (
-    normalized.includes("card") ||
-    normalized.includes("visa") ||
-    normalized.includes("master")
+    compact.includes("card") ||
+    compact.includes("visa") ||
+    compact.includes("master") ||
+    /कार्ड|क्रेडिट|डेबिट/u.test(lowered)
   ) {
     return null;
   }
 
-  if (
-    normalized === "cod" ||
-    normalized.includes("cash") ||
-    normalized.includes("ondelivery")
-  ) {
-    return "cash";
+  const positiveModes = new Set<DraftPaymentMode>();
+  for (const tokens of tokenizePaymentClauses(lowered)) {
+    const matches = findPaymentKeywordMatches(tokens);
+    if (matches.length === 0) continue;
+    const covered = new Set<number>();
+    for (const match of matches) {
+      for (let index = match.start; index <= match.end; index += 1) {
+        covered.add(index);
+      }
+    }
+    for (const match of matches) {
+      if (!isNegatedPaymentMatch(tokens, match, covered)) {
+        positiveModes.add(match.mode);
+      }
+    }
   }
-  const isUdhaar =
-    ["udhaar", "udhar", "udhari", "khata", "khatabook"].some((keyword) =>
-      normalized.includes(keyword),
-    ) ||
-    normalized === "paylater" ||
-    /^baad(?:me|mein)$/.test(normalized);
-  if (isUdhaar) {
-    return "udhaar";
-  }
-  if (
-    [
-      "upi",
-      "paynow",
-      "paybefore",
-      "prepaid",
-      "gpay",
-      "googlepay",
-      "phonepe",
-      "paytm",
-      "scan",
-      "qr",
-    ].some((keyword) => normalized.includes(keyword)) ||
-    normalized === "online" ||
-    normalized === "onlinepay" ||
-    normalized === "onlinepayment" ||
-    normalized === "payonline"
-  ) {
-    return "upi";
-  }
+
+  if (positiveModes.has("cash")) return "cash";
+  if (positiveModes.has("udhaar")) return "udhaar";
+  if (positiveModes.has("upi")) return "upi";
   return null;
 }
 

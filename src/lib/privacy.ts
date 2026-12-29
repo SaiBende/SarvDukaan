@@ -15,7 +15,6 @@ const WEBHOOK_ALLOWLIST = [
   "NumMedia",
   "NumSegments",
   "ChannelPrefix",
-  "ChannelTo",
 ] as const;
 
 /**
@@ -30,7 +29,7 @@ export function sanitizeWebhookPayload(
   for (const key of WEBHOOK_ALLOWLIST) {
     const value = params[key];
     if (typeof value === "string" && value.length > 0) {
-      safe[key] = value.slice(0, 200);
+      safe[key] = safeSlice(value, 200);
     }
   }
   return safe;
@@ -60,7 +59,7 @@ export function redactSensitiveText(text: string): string {
 export function sanitizeProfileName(name: string | null | undefined): string | null {
   if (typeof name !== "string") return null;
   const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
-  return cleaned.length > 0 ? cleaned.slice(0, 80) : null;
+  return cleaned.length > 0 ? safeSlice(cleaned, 80) : null;
 }
 
 function safeSlice(value: string, end: number): string {

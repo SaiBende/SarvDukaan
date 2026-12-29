@@ -32,28 +32,45 @@ function targetFor(language: ReplyLanguage): LocalizationTarget {
   }
 }
 
-async function translateQuestion(
-  question: string,
+async function translateQuestionBatch(
+  questions: readonly string[],
   language: ReplyLanguage,
-): Promise<string | null> {
+): Promise<Array<string | null>> {
   const target = targetFor(language);
   try {
-    if (!serverEnv.sarvamApiKey()) return null;
+    if (!serverEnv.sarvamApiKey()) return questions.map(() => null);
+    const input =
+      questions.length === 1
+        ? questions[0]
+        : questions.map((question, index) => `${index + 1}. ${question}`).join("\n");
     const translated = await translateText({
-      text: question,
+      text: input,
       sourceLanguage: "auto",
       targetLanguage: target.languageCode,
       mode: "modern-colloquial",
       ...(target.outputScript ? { outputScript: target.outputScript } : {}),
     });
-    const trimmed = safeSlice(translated.trim(), MAX_ORDER_QUESTION_LENGTH);
-    return trimmed.length > 0 ? trimmed : null;
+    const lines = translated
+      .split(/\r?\n/)
+      .map((line) =>
+        safeSlice(
+          line.trim().replace(/^(?:\d+[.)]|[-*•])\s*/, ""),
+          MAX_ORDER_QUESTION_LENGTH,
+        ),
+      )
+      .filter((line) => line.length > 0);
+    if (lines.length === questions.length) return lines;
+    if (questions.length === 1) {
+      const trimmed = safeSlice(translated.trim(), MAX_ORDER_QUESTION_LENGTH);
+      return [trimmed.length > 0 ? trimmed : null];
+    }
+    return questions.map(() => null);
   } catch (error) {
     console.warn("[mayura] question translation failed; using fallback copy", {
       language,
       reason: error instanceof Error ? error.name : "unknown",
     });
-    return null;
+    return questions.map(() => null);
   }
 }
 
@@ -61,8 +78,10 @@ async function translateQuestion(
  * Localises model-generated clarifying questions with Mayura when they arrive
  * in another language or script (for example an English question for a Hindi
  * customer or Hindi for a Marathi customer). Questions that already match the
- * reply language are passed through; failed translations fall back to the
- * deterministic localised generic question instead of leaking a foreign one.
+ * reply language are passed through; all questions needing translation are
+ * batched into one Mayura call to reduce cost/latency. Failed translations fall
+ * back to the deterministic localised generic question instead of leaking a
+ * foreign one.
  */
 export async function localizeClarifyingQuestions(
   questions: readonly string[],
@@ -75,19 +94,29 @@ export async function localizeClarifyingQuestions(
     .slice(0, MAX_ORDER_QUESTIONS);
   if (candidates.length === 0) return [];
 
-  const localized: string[] = [];
-  for (const question of candidates) {
-    if (questionMatchesReplyLanguage(question, language)) {
-      localized.push(question);
-      continue;
-    }
-    const translated = await translateQuestion(question, language);
-    const usable =
-      translated && questionMatchesReplyLanguage(translated, language)
-        ? translated
-        : null;
-    localized.push(usable ?? buildGenericClarification(language));
+  const needsTranslation = candidates
+    .map((question, index) => ({ question, index }))
+    .filter(({ question }) => !questionMatchesReplyLanguage(question, language));
+  if (needsTranslation.length === 0) {
+    return sanitizeClarifyingQuestions(candidates, language);
   }
+
+  const translatedBatch = await translateQuestionBatch(
+    needsTranslation.map(({ question }) => question),
+    language,
+  );
+  const translations = new Map<number, string | null>();
+  needsTranslation.forEach(({ index }, batchIndex) => {
+    translations.set(index, translatedBatch[batchIndex] ?? null);
+  });
+
+  const localized = candidates.map((question, index) => {
+    if (questionMatchesReplyLanguage(question, language)) return question;
+    const translated = translations.get(index);
+    return translated && questionMatchesReplyLanguage(translated, language)
+      ? translated
+      : buildGenericClarification(language);
+  });
 
   return sanitizeClarifyingQuestions(localized, language);
 }

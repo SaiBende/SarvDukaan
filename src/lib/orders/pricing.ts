@@ -109,6 +109,7 @@ export function withoutPricingQuestions(pricing: OrderPricing): OrderPricing {
 export function resolveOrderPricing(
   pricing: OrderPricing,
   orderItems: readonly OrderItem[],
+  previousDeliveryCharge: number | null = null,
 ): PricingResolution {
   const entriesByPosition = new Map<number, OrderItemPricing>();
   for (const entry of pricing.items) entriesByPosition.set(entry.position, entry);
@@ -165,7 +166,10 @@ export function resolveOrderPricing(
       )
     : null;
 
-  let deliveryCharge = pricing.deliveryCharge;
+  // Preserve a previously agreed delivery charge when the shopkeeper's reprice
+  // message only changes the total/item prices. In that case a mismatch is
+  // surfaced for correction instead of silently deriving a different charge.
+  let deliveryCharge = pricing.deliveryCharge ?? previousDeliveryCharge;
   const statedTotal = pricing.total;
 
   if (statedTotal === null) {
